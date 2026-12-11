@@ -80,6 +80,16 @@ class ShotSession:
             if opcode not in (p.REQUEST, p.RESPONSE) or len(payload) < 6:
                 return
             yield from p.chunks(self.session, p.acknowledge(payload))
+            if (
+                opcode == p.REQUEST
+                and self.waiting_for is None
+                and "error" not in event
+                and event.get("state") == "standby"
+            ):
+                _, wake_data = self.requests[0]
+                yield from p.chunks(self.session, p.request(self.counter, wake_data))
+                self.counter += 1
+                return
             counter = int.from_bytes(payload[2:4], "little")
             if (
                 opcode != p.RESPONSE

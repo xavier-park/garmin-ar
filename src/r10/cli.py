@@ -9,6 +9,13 @@ from bleak.exc import BleakError
 
 from . import ble
 from .capture import default_path, replay
+from .tracer import (
+    discover_default_shots,
+    format_summary_table,
+    load_shots_from_paths,
+    serve_tracer,
+    trace_record,
+)
 
 
 def seconds(value: str) -> float:
@@ -48,12 +55,77 @@ def main(argv=None):
     mode.add_argument("--raw", action="store_true", help="show original records including TX")
     mode.add_argument("--frames", action="store_true", help="include reassembled GFDI payload hex")
     mode.add_argument("--shots-only", action="store_true", help="show only decoded shot events")
+
+    trace = commands.add_parser(
+        "trace", help="simulate ball flight and launch the interactive shot tracer"
+    )
+    trace.add_argument(
+        "files",
+        nargs="*",
+        type=Path,
+        help="capture .jsonl, .shot.json, or directory paths (default: captures/ and examples/)",
+    )
+    trace.add_argument("--host", default="127.0.0.1", help="bind host (default 127.0.0.1)")
+    trace.add_argument("--port", type=int, default=8765, help="bind port (default 8765)")
+    trace.add_argument(
+        "--open", action="store_true", help="open the tracer in your default browser"
+    )
+    trace.add_argument(
+        "--watch",
+        type=Path,
+        metavar="PATH",
+        help="tail a live .jsonl capture file or directory and auto-play new shots",
+    )
+    trace.add_argument(
+        "--live",
+        metavar="ADDRESS",
+        help="connect directly to an R10 over BLE (--shots) and stream live shots",
+    )
+    trace.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        help="capture output file for --live (default captures/<UTC>.jsonl)",
+    )
+    trace.add_argument(
+        "--timeout",
+        type=seconds,
+        default=8,
+        help="BLE discovery timeout seconds for --live (default 8)",
+    )
+    trace_mode = trace.add_mutually_exclusive_group()
+    trace_mode.add_argument(
+        "--summary", action="store_true", help="print a flight metrics table and exit"
+    )
+    trace_mode.add_argument(
+        "--json", action="store_true", help="print full traced trajectories as JSON and exit"
+    )
+
     args = parser.parse_args(argv)
     try:
         if args.command == "replay":
             for event in replay(args.file, raw=args.raw, frames=args.frames):
                 if not args.shots_only or "shot" in event:
                     print(json.dumps(event))
+        elif args.command == "trace":
+            if args.watch and args.live:
+                raise ValueError("--watch and --live cannot be combined")
+            shots = load_shots_from_paths(args.files) if args.files else discover_default_shots()
+            if args.summary:
+                print(format_summary_table([trace_record(s) for s in shots]))
+            elif args.json:
+                print(json.dumps([trace_record(s) for s in shots], indent=2))
+            else:
+                serve_tracer(
+                    shots,
+                    host=args.host,
+                    port=args.port,
+                    open_browser=args.open,
+                    watch=args.watch,
+                    live_address=args.live,
+                    live_output=args.output,
+                    ble_timeout=args.timeout,
+                )
         elif args.command == "scan":
             asyncio.run(ble.scan(args.timeout, args.all))
         elif args.command == "inspect":

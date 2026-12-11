@@ -3,6 +3,7 @@
 import asyncio
 import json
 import sys
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -46,10 +47,15 @@ async def connect(
     shots: bool,
     duration: float | None,
     notify: str | None = None,
+    on_event: Callable[[dict], None] | None = None,
 ):
+    if on_event is not None:
+        on_event({"live_status": "scanning", "detail": f"Looking for {address}..."})
     device = await BleakScanner.find_device_by_address(address, timeout=seconds)
     if device is None:
         raise ValueError("Device did not advertise. Disconnect other clients and run r10 scan.")
+    if on_event is not None:
+        on_event({"live_status": "connecting", "detail": f"Connecting to {device.name or address}"})
     queue = asyncio.Queue()
     async with BleakClient(
         device, disconnected_callback=lambda _: queue.put_nowait(None)
@@ -75,7 +81,7 @@ async def connect(
             timer = asyncio.timeout(duration)
             try:
                 async with timer:
-                    await listen(client, queue, recorder, shots, notify)
+                    await listen(client, queue, recorder, shots, notify, on_event=on_event)
             except TimeoutError as exc:
                 if not timer.expired():
                     recorder.log("end", reason="Bluetooth timeout")
@@ -89,7 +95,7 @@ async def connect(
                 raise
 
 
-async def listen(client, queue, recorder, shots, notify):
+async def listen(client, queue, recorder, shots, notify, on_event=None):
     decoder = Decoder()
     session = ShotSession() if shots else None
     service = client.services.get_service(p.SERVICE)
@@ -120,6 +126,8 @@ async def listen(client, queue, recorder, shots, notify):
     loop = asyncio.get_running_loop()
     deadline = None
     if session:
+        if on_event is not None:
+            on_event({"live_status": "handshake", "detail": "Starting R10 shot session..."})
         await write(p.HELLO)
         deadline = loop.time() + 10
     while True:
@@ -137,7 +145,10 @@ async def listen(client, queue, recorder, shots, notify):
             print(json.dumps({"t_ms": ms, "uuid": uuid, "hex": packet.hex()}), flush=True)
             continue
         for event, payload in decoder.receive(packet):
-            print(json.dumps({"t_ms": ms, **event}), flush=True)
+            row = {"t_ms": ms, **event}
+            print(json.dumps(row), flush=True)
+            if on_event is not None:
+                on_event(row)
             if session:
                 before = session.waiting_for
                 for chunk in session.advance(packet, event, payload):
@@ -148,3 +159,10 @@ async def listen(client, queue, recorder, shots, notify):
                         print(
                             "Startup replies received. Watching for shot events.", file=sys.stderr
                         )
+                        if on_event is not None:
+                            on_event(
+                                {
+                                    "live_status": "ready",
+                                    "detail": "R10 ready — waiting for shot",
+                                }
+                            )

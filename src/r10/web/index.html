@@ -1,0 +1,355 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>R10 Shot Tracer — Garmin Approach R10 Prototype</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <div class="brand-text">
+          <h1>R10 SHOT TRACER</h1>
+          <span class="brand-sub">Garmin Approach R10 · 3D Aerodynamic Prototype</span>
+        </div>
+        <div id="live-pill" class="live-pill hidden" title="Live session status">
+          <span class="live-dot"></span>
+          <span id="live-pill-text">Offline</span>
+        </div>
+      </div>
+
+      <div class="topbar-controls">
+        <div class="segmented" id="camera-presets" role="group" aria-label="Camera Presets">
+          <button data-cam="tee" class="active">Broadcast Tee</button>
+          <button data-cam="follow">Follow</button>
+          <button data-cam="side">Side</button>
+          <button data-cam="top">Top</button>
+        </div>
+
+        <div class="segmented" id="unit-toggle" role="group" aria-label="Units">
+          <button data-unit="imperial" class="active">yd / mph</button>
+          <button data-unit="metric">m / m/s</button>
+        </div>
+
+        <button id="btn-compare" class="btn-pill" title="Overlay all checked shots">
+          Overlay All
+        </button>
+
+        <label class="btn-pill file-btn" title="Overlay tracer on a local driving range photo">
+          Range Photo
+          <input id="bg-image-input" type="file" accept="image/*" hidden />
+        </label>
+
+        <label class="btn-pill btn-accent file-btn" title="Load .jsonl capture or .shot.json file">
+          + Load Capture
+          <input id="shot-file-input" type="file" accept=".jsonl,.json" multiple hidden />
+        </label>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <!-- Left Sidebar: Shot Library -->
+      <aside class="panel sidebar-left">
+        <div class="panel-header">
+          <h2>Session Shots</h2>
+          <span id="shot-count-badge" class="badge">0</span>
+        </div>
+
+        <div id="dropzone" class="dropzone">
+          Drop <code>.jsonl</code> or <code>.shot.json</code> here
+        </div>
+
+        <div class="shot-section-title">Captured &amp; Local Shots</div>
+        <div id="local-shots-list" class="shot-list"></div>
+
+        <div class="shot-section-title">
+          Reference Presets
+          <span class="hint">for comparison</span>
+        </div>
+        <div id="preset-shots-list" class="shot-list"></div>
+      </aside>
+
+      <!-- Center Stage: 3D Tracer + Playback + Synced 2D Profiles -->
+      <section class="stage-column">
+        <div class="canvas-card" id="main-canvas-card">
+          <canvas id="tracer-canvas"></canvas>
+
+          <!-- Broadcast TV-style Corner HUD Bug -->
+          <div class="tv-bug" id="tv-bug">
+            <div class="tv-bug-header">
+              <span class="tv-swatch" id="tv-swatch"></span>
+              <span id="tv-shot-name">No shot selected</span>
+            </div>
+            <div class="tv-bug-stats">
+              <div class="tv-stat">
+                <span class="tv-label">CARRY</span>
+                <span class="tv-val" id="tv-carry">—</span>
+              </div>
+              <div class="tv-stat">
+                <span class="tv-label">HEIGHT</span>
+                <span class="tv-val" id="tv-height">—</span>
+              </div>
+              <div class="tv-stat">
+                <span class="tv-label">SPEED</span>
+                <span class="tv-val" id="tv-speed">—</span>
+              </div>
+              <div class="tv-stat">
+                <span class="tv-label">TIME</span>
+                <span class="tv-val" id="tv-time">0.00s</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="canvas-hint" id="canvas-hint">
+            Drag to orbit · Scroll to zoom · Space to play/pause
+          </div>
+
+          <button id="btn-clear-bg" class="btn-clear-bg hidden">Clear Photo</button>
+        </div>
+
+        <!-- Playback Controls -->
+        <div class="playback-bar">
+          <button id="btn-play" class="btn-icon" title="Play / Pause (Space)">▶</button>
+          <button id="btn-replay" class="btn-icon" title="Replay from impact (R)">↺</button>
+
+          <div class="scrubber-wrap">
+            <input id="time-scrubber" type="range" min="0" max="1000" value="1000" />
+            <div class="scrubber-markers" id="scrubber-markers"></div>
+          </div>
+
+          <span id="time-readout" class="time-readout">0.00s / 0.00s</span>
+
+          <div class="segmented speed-group" id="speed-controls">
+            <button data-speed="0.25">0.25×</button>
+            <button data-speed="0.5">0.5×</button>
+            <button data-speed="1" class="active">1×</button>
+            <button data-speed="2">2×</button>
+          </div>
+        </div>
+
+        <!-- Synced 2D Elevation + Top-Down Dispersion -->
+        <div class="mini-views">
+          <div class="mini-card">
+            <div class="mini-header">
+              <span>Side Profile (Elevation)</span>
+              <span id="side-meta" class="mini-meta"></span>
+            </div>
+            <canvas id="side-canvas"></canvas>
+          </div>
+          <div class="mini-card">
+            <div class="mini-header">
+              <span>Top-Down Dispersion</span>
+              <span id="top-meta" class="mini-meta"></span>
+            </div>
+            <canvas id="top-canvas"></canvas>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Sidebar: Telemetry, Club Delivery, Sandbox & Calibration -->
+      <aside class="panel sidebar-right">
+        <div class="tabs" id="right-tabs">
+          <button data-tab="telemetry" class="active">Telemetry</button>
+          <button data-tab="sandbox">Tweak</button>
+          <button data-tab="env">Env / AR</button>
+        </div>
+
+        <!-- Tab 1: Telemetry & Club Delivery -->
+        <div class="tab-pane active" id="tab-telemetry">
+          <div class="metrics-hero">
+            <div class="metric-tile primary">
+              <span class="m-label">Carry</span>
+              <span class="m-value" id="m-carry">—</span>
+            </div>
+            <div class="metric-tile">
+              <span class="m-label">Est. Total</span>
+              <span class="m-value" id="m-total">—</span>
+            </div>
+            <div class="metric-tile">
+              <span class="m-label">Apex</span>
+              <span class="m-value" id="m-apex">—</span>
+            </div>
+            <div class="metric-tile">
+              <span class="m-label">Offline</span>
+              <span class="m-value" id="m-offline">—</span>
+            </div>
+          </div>
+
+          <div class="section-heading">Launch &amp; Flight</div>
+          <div class="metrics-grid">
+            <div class="kv"><span>Ball Speed</span><strong id="m-ball-speed">—</strong></div>
+            <div class="kv"><span>Launch Angle</span><strong id="m-launch-angle">—</strong></div>
+            <div class="kv"><span>Launch Dir</span><strong id="m-launch-dir">—</strong></div>
+            <div class="kv"><span>Total Spin</span><strong id="m-total-spin">—</strong></div>
+            <div class="kv"><span>Back / Side</span><strong id="m-spin-split">—</strong></div>
+            <div class="kv"><span>Spin Axis</span><strong id="m-spin-axis">—</strong></div>
+            <div class="kv"><span>Flight Time</span><strong id="m-flight-time">—</strong></div>
+            <div class="kv"><span>Land Angle</span><strong id="m-land-angle">—</strong></div>
+          </div>
+
+          <div class="section-heading">Club &amp; Swing Delivery</div>
+          <div id="club-section">
+            <div class="club-visual-row">
+              <canvas id="club-canvas" width="124" height="124"></canvas>
+              <div class="club-kpis">
+                <div class="kv"><span>Club Speed</span><strong id="m-club-speed">—</strong></div>
+                <div class="kv"><span>Smash</span><strong id="m-smash">—</strong></div>
+                <div class="kv"><span>Face Angle</span><strong id="m-face">—</strong></div>
+                <div class="kv"><span>Club Path</span><strong id="m-path">—</strong></div>
+                <div class="kv"><span>Face-to-Path</span><strong id="m-f2p">—</strong></div>
+                <div class="kv"><span>Attack Angle</span><strong id="m-attack">—</strong></div>
+              </div>
+            </div>
+
+            <div class="tempo-card" id="tempo-card">
+              <div class="tempo-header">
+                <span>Swing Tempo</span>
+                <strong id="m-tempo">—</strong>
+              </div>
+              <div class="tempo-bar">
+                <div class="tempo-back" id="tempo-back-bar" style="width: 75%"></div>
+                <div class="tempo-down" id="tempo-down-bar" style="width: 25%"></div>
+              </div>
+              <div class="tempo-labels">
+                <span id="m-backswing">Back: —</span>
+                <span id="m-downswing">Down: —</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 2: Live What-If Sandbox -->
+        <div class="tab-pane" id="tab-sandbox">
+          <p class="pane-desc">
+            Adjust launch parameters to explore how the R10 aerodynamic model responds in real time.
+          </p>
+
+          <div class="slider-group">
+            <div class="slider-row">
+              <label for="s-speed">Ball Speed</label>
+              <span id="v-speed">—</span>
+            </div>
+            <input id="s-speed" type="range" min="15" max="85" step="0.5" value="60" />
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-row">
+              <label for="s-launch">Launch Angle</label>
+              <span id="v-launch">—</span>
+            </div>
+            <input id="s-launch" type="range" min="4" max="48" step="0.2" value="13.5" />
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-row">
+              <label for="s-dir">Launch Direction</label>
+              <span id="v-dir">—</span>
+            </div>
+            <input id="s-dir" type="range" min="-20" max="20" step="0.2" value="0" />
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-row">
+              <label for="s-spin">Total Spin</label>
+              <span id="v-spin">—</span>
+            </div>
+            <input id="s-spin" type="range" min="1000" max="11500" step="50" value="3000" />
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-row">
+              <label for="s-axis">Spin Axis (+Fade / −Draw)</label>
+              <span id="v-axis">—</span>
+            </div>
+            <input id="s-axis" type="range" min="-35" max="35" step="0.5" value="0" />
+          </div>
+
+          <div class="sandbox-actions">
+            <button id="btn-reset-sandbox" class="btn-pill">Reset to Original</button>
+          </div>
+        </div>
+
+        <!-- Tab 3: Environment, Sign Calibration & AR Camera -->
+        <div class="tab-pane" id="tab-env">
+          <div class="section-heading">Atmosphere &amp; Wind</div>
+
+          <div class="slider-group">
+            <div class="slider-row">
+              <label for="e-wind-speed">Wind Speed</label>
+              <span id="v-wind-speed">0.0 m/s</span>
+            </div>
+            <input id="e-wind-speed" type="range" min="0" max="15" step="0.5" value="0" />
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-row">
+              <label for="e-wind-dir">Wind Direction</label>
+              <span id="v-wind-dir">0° (Tailwind)</span>
+            </div>
+            <input id="e-wind-dir" type="range" min="-180" max="180" step="5" value="0" />
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-row">
+              <label for="e-alt">Altitude</label>
+              <span id="v-alt">0 m</span>
+            </div>
+            <input id="e-alt" type="range" min="0" max="2500" step="50" value="0" />
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-row">
+              <label for="e-temp">Temperature</label>
+              <span id="v-temp">20 °C</span>
+            </div>
+            <input id="e-temp" type="range" min="0" max="40" step="1" value="20" />
+          </div>
+
+          <div class="section-heading">R10 Sign Calibration</div>
+          <p class="pane-desc">
+            R10 horizontal &amp; spin signs are provisional until verified against real range shots.
+          </p>
+          <label class="check-row">
+            <input id="cal-flip-dir" type="checkbox" />
+            <span>Flip Launch Direction (±)</span>
+          </label>
+          <label class="check-row">
+            <input id="cal-flip-axis" type="checkbox" />
+            <span>Flip Spin Axis (±)</span>
+          </label>
+
+          <div class="section-heading">Camera / AR Alignment</div>
+          <div class="slider-group">
+            <div class="slider-row">
+              <label for="c-height">Camera Height</label>
+              <span id="v-cam-height">1.6 m</span>
+            </div>
+            <input id="c-height" type="range" min="0.5" max="12" step="0.1" value="1.6" />
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-row">
+              <label for="c-fov">Camera FOV</label>
+              <span id="v-cam-fov">54°</span>
+            </div>
+            <input id="c-fov" type="range" min="30" max="85" step="1" value="54" />
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-row">
+              <label for="c-bg-opacity">Range Photo Opacity</label>
+              <span id="v-bg-opacity">85%</span>
+            </div>
+            <input id="c-bg-opacity" type="range" min="15" max="100" step="5" value="85" />
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

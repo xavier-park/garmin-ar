@@ -72,6 +72,27 @@ are invented to test the pipeline. Replay never opens a Bluetooth connection.
    use different clocks. Measure end-to-end delay with an independent impact
    timestamp before assuming a tracer can appear in flight.
 
+## Prototype Shot Tracer
+
+Simulate 3D aerodynamic ball flight (gravity, Reynolds/spin drag, Magnus lift,
+wind, altitude, and sign-calibration toggles) and launch the interactive
+broadcast-style shot tracer web UI from any decoded capture or `.shot.json`:
+
+```sh
+r10 trace                                   # auto-loads captures/ and examples/
+r10 trace captures/first.jsonl --open       # open directly in your browser
+r10 trace --watch captures/                 # tail active capture file and auto-play live shots
+r10 trace --live "$R10" --open              # connect to R10 over BLE, record, and stream live
+r10 trace captures/first.jsonl --summary    # print carry/apex/offline table
+r10 trace captures/first.jsonl --json       # export full trajectory JSON
+```
+
+The web UI includes a 3D perspective driving-range canvas (Broadcast Tee, Follow,
+Side, and Top-Down cameras), synced 2D side-elevation and dispersion charts,
+club face/path and swing tempo visuals, live what-if launch sliders, multi-shot
+overlay comparison, and an optional local driving-range photo backdrop for AR
+camera alignment.
+
 ## Reading a capture
 
 Each JSONL record has a `kind` and monotonic milliseconds since recording began

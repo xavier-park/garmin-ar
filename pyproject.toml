@@ -17,7 +17,7 @@ dev = ["pytest>=8,<10", "ruff>=0.11,<1", "grpcio-tools==1.86.0"]
 r10 = "r10.cli:main"
 
 [tool.setuptools.package-data]
-r10 = ["*.proto"]
+r10 = ["*.proto", "web/*"]
 
 [tool.ruff]
 line-length = 100

@@ -1,0 +1,57 @@
+syntax = "proto2";
+package r10;
+
+// Partial wire schema. Keep presence so zero and unreported remain distinct.
+// Field numbers and candidate units are documented in README.md.
+message Envelope {
+  optional Events events = 30;
+  optional Monitor monitor = 38;
+}
+
+message Empty {}
+message Monitor {
+  optional Empty status = 1;
+  optional Empty wake = 3;
+}
+message Events {
+  optional Subscription subscribe = 1;
+  optional Notification notification = 3;
+  optional Empty capabilities = 4;
+}
+message Subscription { repeated Alert alerts = 1; }
+message Alert { optional uint32 type = 1; }
+message Notification { optional Details details = 1001; }
+message Details {
+  optional State state = 1;
+  optional Shot shot = 2;
+}
+message State { optional uint32 code = 1; }
+message Shot {
+  optional uint32 shot_id = 1;
+  optional uint32 shot_type = 2;
+  optional Ball ball = 3;
+  optional Club club = 4;
+  optional Swing swing = 5;
+}
+message Ball {
+  optional float launch_angle_deg = 1;
+  optional float launch_direction_deg = 2;
+  optional float speed_mps = 3;
+  optional float spin_axis_deg = 4;
+  optional float total_spin_rpm = 5;
+  optional uint32 spin_calc_type = 6;
+  optional uint32 ball_type = 7;
+}
+message Club {
+  optional float speed_mps = 1;
+  optional float face_deg = 2;
+  optional float path_deg = 3;
+  optional float attack_deg = 4;
+}
+message Swing {
+  optional uint32 backswing_start_ms = 1;
+  optional uint32 downswing_start_ms = 2;
+  optional uint32 impact_ms = 3;
+  optional uint32 follow_through_end_ms = 4;
+  optional uint32 recording_end_ms = 5;
+}

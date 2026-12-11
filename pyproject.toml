@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "r10-lab"
+version = "0.1.0"
+description = "Capture and decode Garmin Approach R10 Bluetooth sessions"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["bleak>=1,<4", "cobs>=1.2.2,<2", "protobuf>=7.35.1,<8"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8,<10", "ruff>=0.11,<1", "grpcio-tools==1.86.0"]
+
+[project.scripts]
+r10 = "r10.cli:main"
+
+[tool.setuptools.package-data]
+r10 = ["*.proto"]
+
+[tool.ruff]
+line-length = 100
+extend-exclude = ["*_pb2.py"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "UP", "B"]

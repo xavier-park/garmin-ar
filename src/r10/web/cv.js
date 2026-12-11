@@ -975,8 +975,7 @@
     const by = arProj.ballV;
     const br = Math.max(10, arProj.ballRadiusPx * 1.45);
     const isLocked = tracker.status === "locked";
-    const isLaunched = tracker.status === "launched";
-    const ringColor = isLaunched ? "#f59e0b" : isLocked ? "#38e58c" : "#38bdf8";
+    const ringColor = isLocked ? "#38e58c" : "#38bdf8";
 
     ctx.save();
     ctx.strokeStyle = ringColor;
@@ -1004,11 +1003,9 @@
 
     const confPct = Math.round((tracker.confidence || 0) * 100);
     const greenPct = Math.round((tracker.greenSupport || 0) * 100);
-    const label = isLaunched
-      ? `LAUNCHED · ${arProj.depthM.toFixed(1)}m`
-      : isLocked
-        ? `BALL LOCK ${confPct}% (GREEN ${greenPct}%) · ${arProj.depthM.toFixed(1)}m`
-        : `ANCHOR · ${arProj.depthM.toFixed(1)}m`;
+    const label = isLocked
+      ? `BALL LOCK ${confPct}% (GREEN ${greenPct}%) · ${arProj.depthM.toFixed(1)}m`
+      : `ANCHOR · ${arProj.depthM.toFixed(1)}m`;
 
     ctx.font = "700 10px -apple-system, sans-serif";
     const tw = ctx.measureText(label).width;
@@ -1065,55 +1062,11 @@
     ctx.restore();
   }
 
-  /**
-   * Draw an expanding launch pulse right at the locked ball spot the instant it leaves the mat.
-   */
-  function drawLaunchPulse(ctx, w, h, launchProj, nowMs) {
-    const x = launchProj.ballU;
-    const y = launchProj.ballV;
-    const phase = (nowMs % 900) / 900;
-    const baseR = Math.max(9, launchProj.ballRadiusPx * 1.2);
-    const pulseR = baseR + phase * 22;
-
-    ctx.save();
-    ctx.strokeStyle = "#f59e0b";
-    ctx.globalAlpha = Math.max(0.12, 1 - phase);
-    ctx.lineWidth = 2.4;
-    ctx.beginPath();
-    ctx.arc(x, y, pulseR, 0, Math.PI * 2);
-    ctx.stroke();
-
-    ctx.globalAlpha = 1;
-    ctx.fillStyle = "#f59e0b";
-    ctx.shadowColor = "#f59e0b";
-    ctx.shadowBlur = 12;
-    ctx.beginPath();
-    ctx.arc(x, y, 4, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.shadowBlur = 0;
-
-    const label = "LAUNCHED · AWAITING R10";
-    ctx.font = "700 9.5px -apple-system, sans-serif";
-    const tw = ctx.measureText(label).width;
-    const lx = Math.max(8, Math.min(w - tw - 14, x - tw * 0.5));
-    const ly = Math.min(h - 8, y + baseR + 18);
-    ctx.fillStyle = "rgba(8, 13, 22, 0.86)";
-    ctx.fillRect(lx - 5, ly - 10, tw + 10, 15);
-    ctx.strokeStyle = "#f59e0b";
-    ctx.lineWidth = 1;
-    ctx.strokeRect(lx - 5, ly - 10, tw + 10, 15);
-    ctx.fillStyle = "#fde68a";
-    ctx.textAlign = "left";
-    ctx.fillText(label, lx, ly);
-    ctx.restore();
-  }
-
   window.R10CV = {
     isGreenTurfRGB,
     GolfBallTracker,
     createARProjection,
     drawARGuides,
     drawShotOriginMarker,
-    drawLaunchPulse,
   };
 })();

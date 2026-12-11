@@ -1063,9 +1063,6 @@
       hud.classList.add("locked");
       const gTxt = tr.requireGreen ? ` · Green ${Math.round((tr.greenSupport || 0) * 100)}%` : "";
       txt.textContent = `CV: Ball Locked (${Math.round(tr.confidence * 100)}%${gTxt})${pinnedTag}`;
-    } else if (tr.status === "launched") {
-      hud.classList.add("launched");
-      txt.textContent = "CV: Ball Launched — pre-shot origin frozen";
     } else if (tr.status === "manual") {
       hud.classList.add("locked");
       txt.textContent = `AR: Manual Tee Anchor${pinnedTag}`;
@@ -1236,19 +1233,9 @@
 
       window.R10CV.drawARGuides(ctx, w, h, liveProj, tr, state.units, state.ar.showGuides);
 
-      // Auto-expire launch pulse after 5s if no R10 shot arrived (e.g. ball picked up by hand)
+      // Auto-expire pre-shot launch anchor after 5s if no R10 shot arrived
       if (state.ar.pendingLaunchAnchor && now - state.ar.pendingLaunchAnchor.ts > 5000) {
         state.ar.pendingLaunchAnchor = null;
-      }
-
-      if (state.ar.pendingLaunchAnchor) {
-        const launchProj = window.R10CV.createARProjection(
-          w,
-          h,
-          state.ar.pendingLaunchAnchor,
-          arOpts
-        );
-        window.R10CV.drawLaunchPulse(ctx, w, h, launchProj, now);
       }
 
       const ordered = [...visible].sort((a, b) =>

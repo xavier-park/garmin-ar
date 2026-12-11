@@ -398,11 +398,6 @@ body {
   color: var(--accent);
 }
 
-.cv-hud.launched {
-  border-color: rgba(245, 158, 11, 0.7);
-  color: var(--amber);
-}
-
 .cv-dot {
   width: 7px;
   height: 7px;

@@ -71,10 +71,13 @@ class ShotSession:
             self.session = event["session"]
             yield b"\0"
         else:
-            if packet[0] != self.session or len(payload) < 6:
+            if packet[0] != self.session or len(payload) < 2:
                 return
             opcode = int.from_bytes(payload[:2], "little")
-            if opcode not in (p.REQUEST, p.RESPONSE):
+            if opcode in (p.DEVICE_INFO, p.CONFIGURATION):
+                yield from p.chunks(self.session, p.acknowledge(payload))
+                return
+            if opcode not in (p.REQUEST, p.RESPONSE) or len(payload) < 6:
                 return
             yield from p.chunks(self.session, p.acknowledge(payload))
             counter = int.from_bytes(payload[2:4], "little")

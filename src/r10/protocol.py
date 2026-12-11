@@ -16,6 +16,8 @@ WRITE = "6a4e2822-667b-11e3-949a-0800200c9a66"
 HELLO = bytes.fromhex("00 00 00 00 00 00 00 00 00 00 01 00 00")
 REPLY = bytes.fromhex("01 00 00 00 00 00 00 00 00 01 00 00")
 REQUEST, RESPONSE, ACK = 5043, 5044, 5000
+DEVICE_INFO, CONFIGURATION = 5024, 5050
+INFO_HEADER = Struct("<HH4xHH")  # skip the private unit ID
 HEADER = Struct("<HHIII")  # opcode, request ID, fragment offset, total length, chunk length
 STATES = ("standby", "interference_test", "waiting", "recording", "processing", "error")
 
@@ -65,6 +67,14 @@ class Stream:
 def describe(payload: bytes) -> dict:
     opcode = int.from_bytes(payload[:2], "little")
     result = {"opcode": opcode}
+    if opcode == DEVICE_INFO and len(payload) >= 2 + INFO_HEADER.size:
+        version, product, software, limit = INFO_HEADER.unpack_from(payload, 2)
+        result["device"] = {
+            "protocol": version,
+            "product": product,
+            "software_version_raw": software,
+            "max_packet_bytes": limit,
+        }
     if opcode not in (REQUEST, RESPONSE):
         return result
     if len(payload) < HEADER.size:
@@ -79,8 +89,21 @@ def describe(payload: bytes) -> dict:
     except DecodeError as exc:
         raise ValueError("invalid protobuf") from exc
     details = message.events.notification.details
-    if details.state.HasField("code"):
-        code = details.state.code
+    if message.monitor.wake_reply.HasField("outcome"):
+        outcome = message.monitor.wake_reply.outcome
+        result["wake"] = {0: "woken", 1: "already_active", 2: "failed"}.get(outcome, outcome)
+    if message.events.HasField("subscribe_reply"):
+        result["subscriptions"] = [
+            {
+                "topic": item.alert.type,
+                "outcome": {0: "accepted", 1: "rejected"}.get(item.outcome, item.outcome),
+            }
+            for item in message.events.subscribe_reply.results
+            if item.HasField("outcome") and item.alert.HasField("type")
+        ]
+    state = details.state if details.HasField("state") else message.monitor.status_reply.state
+    if state.HasField("code"):
+        code = state.code
         result["state"] = STATES[code] if code < len(STATES) else code
     if details.shot.ListFields():
         result["shot"] = MessageToDict(details.shot, preserving_proto_field_name=True)
@@ -108,4 +131,7 @@ def request(counter: int, data: bytes) -> bytes:
 
 
 def acknowledge(payload: bytes) -> bytes:
-    return pack("<H", ACK) + payload[:2] + b"\0" + payload[2:4] + bytes(7)
+    header = pack("<H", ACK) + payload[:2] + b"\0"
+    if int.from_bytes(payload[:2], "little") in (DEVICE_INFO, CONFIGURATION):
+        return header
+    return header + payload[2:4] + bytes(7)

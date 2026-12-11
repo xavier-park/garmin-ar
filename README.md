@@ -4,9 +4,10 @@ Capture Bluetooth traffic from a Garmin Approach R10 and turn it into replayable
 launch events. The first milestone is to match real swings to decoded messages
 and verify their units and timing. Flight prediction and AR rendering come later.
 
-**Hardware status** — The decoder and startup sequence have been tested with
-synthetic packets and a simulated Bleak client. They still need a real R10 session.
-The protocol is unofficial and may vary by firmware.
+**Hardware status** — A real Approach R10 (product 3622, software code 450)
+accepted the wake and shot subscription on the 2812/2822 pair. One live shot
+decoded with ball, club and swing data. Treat units, signs and latency as
+provisional until verified independently. The protocol may vary by firmware.
 
 ## Try it offline
 
@@ -44,7 +45,7 @@ are invented to test the pipeline. Replay never opens a Bluetooth connection.
 
 3. To request shot events, run the experimental active session. It registers
    a channel, requests wake, alert capabilities and status, subscribes to alerts,
-   and acknowledges protobuf messages. It leaves calibration, environment and
+   and acknowledges device info, configuration and protobuf messages. It leaves calibration, environment and
    tee distance alone. Wait for a waiting state or the device's ready indication.
 
    ```sh
@@ -105,7 +106,9 @@ flagged but not assembled.
   negotiation for that path is not implemented.
 - The [partial schema](src/r10/messages.proto) uses the
   [r10-speed field map](https://github.com/AndrewHanzelik/r10-speed/blob/main/src/r10/proto.js)
-  and 10over's units. The shot path is `30 → 3 → 1001 → 2`. Treat the labels as
+  and 10over's [monitor replies](https://github.com/divotmaker/10over/blob/main/proto/monitor.proto)
+  and [subscription results](https://github.com/divotmaker/10over/blob/main/proto/alerts.proto).
+  The shot path is `30 → 3 → 1001 → 2`. Treat the labels as
   hypotheses until checked against reference shots. Carry and landing position
   are outside this decoder.
 

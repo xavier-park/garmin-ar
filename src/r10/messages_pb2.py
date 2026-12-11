@@ -24,7 +24,7 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x12r10/messages.proto\x12\x03r10\"F\n\x08\x45nvelope\x12\x1b\n\x06\x65vents\x18\x1e \x01(\x0b\x32\x0b.r10.Events\x12\x1d\n\x07monitor\x18& \x01(\x0b\x32\x0c.r10.Monitor\"\x07\n\x05\x45mpty\"?\n\x07Monitor\x12\x1a\n\x06status\x18\x01 \x01(\x0b\x32\n.r10.Empty\x12\x18\n\x04wake\x18\x03 \x01(\x0b\x32\n.r10.Empty\"y\n\x06\x45vents\x12$\n\tsubscribe\x18\x01 \x01(\x0b\x32\x11.r10.Subscription\x12\'\n\x0cnotification\x18\x03 \x01(\x0b\x32\x11.r10.Notification\x12 \n\x0c\x63\x61pabilities\x18\x04 \x01(\x0b\x32\n.r10.Empty\"*\n\x0cSubscription\x12\x1a\n\x06\x61lerts\x18\x01 \x03(\x0b\x32\n.r10.Alert\"\x15\n\x05\x41lert\x12\x0c\n\x04type\x18\x01 \x01(\r\".\n\x0cNotification\x12\x1e\n\x07\x64\x65tails\x18\xe9\x07 \x01(\x0b\x32\x0c.r10.Details\"=\n\x07\x44\x65tails\x12\x19\n\x05state\x18\x01 \x01(\x0b\x32\n.r10.State\x12\x17\n\x04shot\x18\x02 \x01(\x0b\x32\t.r10.Shot\"\x15\n\x05State\x12\x0c\n\x04\x63ode\x18\x01 \x01(\r\"w\n\x04Shot\x12\x0f\n\x07shot_id\x18\x01 \x01(\r\x12\x11\n\tshot_type\x18\x02 \x01(\r\x12\x17\n\x04\x62\x61ll\x18\x03 \x01(\x0b\x32\t.r10.Ball\x12\x17\n\x04\x63lub\x18\x04 \x01(\x0b\x32\t.r10.Club\x12\x19\n\x05swing\x18\x05 \x01(\x0b\x32\n.r10.Swing\"\xab\x01\n\x04\x42\x61ll\x12\x18\n\x10launch_angle_deg\x18\x01 \x01(\x02\x12\x1c\n\x14launch_direction_deg\x18\x02 \x01(\x02\x12\x11\n\tspeed_mps\x18\x03 \x01(\x02\x12\x15\n\rspin_axis_deg\x18\x04 \x01(\x02\x12\x16\n\x0etotal_spin_rpm\x18\x05 \x01(\x02\x12\x16\n\x0espin_calc_type\x18\x06 \x01(\r\x12\x11\n\tball_type\x18\x07 \x01(\r\"Q\n\x04\x43lub\x12\x11\n\tspeed_mps\x18\x01 \x01(\x02\x12\x10\n\x08\x66\x61\x63\x65_deg\x18\x02 \x01(\x02\x12\x10\n\x08path_deg\x18\x03 \x01(\x02\x12\x12\n\nattack_deg\x18\x04 \x01(\x02\"\x8b\x01\n\x05Swing\x12\x1a\n\x12\x62\x61\x63kswing_start_ms\x18\x01 \x01(\r\x12\x1a\n\x12\x64ownswing_start_ms\x18\x02 \x01(\r\x12\x11\n\timpact_ms\x18\x03 \x01(\r\x12\x1d\n\x15\x66ollow_through_end_ms\x18\x04 \x01(\r\x12\x18\n\x10recording_end_ms\x18\x05 \x01(\r')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x12r10/messages.proto\x12\x03r10\"F\n\x08\x45nvelope\x12\x1b\n\x06\x65vents\x18\x1e \x01(\x0b\x32\x0b.r10.Events\x12\x1d\n\x07monitor\x18& \x01(\x0b\x32\x0c.r10.Monitor\"\x07\n\x05\x45mpty\"\x8b\x01\n\x07Monitor\x12\x1a\n\x06status\x18\x01 \x01(\x0b\x32\n.r10.Empty\x12&\n\x0cstatus_reply\x18\x02 \x01(\x0b\x32\x10.r10.StatusReply\x12\x18\n\x04wake\x18\x03 \x01(\x0b\x32\n.r10.Empty\x12\"\n\nwake_reply\x18\x04 \x01(\x0b\x32\x0e.r10.WakeReply\"(\n\x0bStatusReply\x12\x19\n\x05state\x18\x01 \x01(\x0b\x32\n.r10.State\"\x1c\n\tWakeReply\x12\x0f\n\x07outcome\x18\x01 \x01(\r\"\xaa\x01\n\x06\x45vents\x12$\n\tsubscribe\x18\x01 \x01(\x0b\x32\x11.r10.Subscription\x12/\n\x0fsubscribe_reply\x18\x02 \x01(\x0b\x32\x16.r10.SubscriptionReply\x12\'\n\x0cnotification\x18\x03 \x01(\x0b\x32\x11.r10.Notification\x12 \n\x0c\x63\x61pabilities\x18\x04 \x01(\x0b\x32\n.r10.Empty\"*\n\x0cSubscription\x12\x1a\n\x06\x61lerts\x18\x01 \x03(\x0b\x32\n.r10.Alert\"6\n\x11SubscriptionReply\x12!\n\x07results\x18\x01 \x03(\x0b\x32\x10.r10.AlertResult\"9\n\x0b\x41lertResult\x12\x0f\n\x07outcome\x18\x01 \x01(\r\x12\x19\n\x05\x61lert\x18\x02 \x01(\x0b\x32\n.r10.Alert\"\x15\n\x05\x41lert\x12\x0c\n\x04type\x18\x01 \x01(\r\".\n\x0cNotification\x12\x1e\n\x07\x64\x65tails\x18\xe9\x07 \x01(\x0b\x32\x0c.r10.Details\"=\n\x07\x44\x65tails\x12\x19\n\x05state\x18\x01 \x01(\x0b\x32\n.r10.State\x12\x17\n\x04shot\x18\x02 \x01(\x0b\x32\t.r10.Shot\"\x15\n\x05State\x12\x0c\n\x04\x63ode\x18\x01 \x01(\r\"w\n\x04Shot\x12\x0f\n\x07shot_id\x18\x01 \x01(\r\x12\x11\n\tshot_type\x18\x02 \x01(\r\x12\x17\n\x04\x62\x61ll\x18\x03 \x01(\x0b\x32\t.r10.Ball\x12\x17\n\x04\x63lub\x18\x04 \x01(\x0b\x32\t.r10.Club\x12\x19\n\x05swing\x18\x05 \x01(\x0b\x32\n.r10.Swing\"\xab\x01\n\x04\x42\x61ll\x12\x18\n\x10launch_angle_deg\x18\x01 \x01(\x02\x12\x1c\n\x14launch_direction_deg\x18\x02 \x01(\x02\x12\x11\n\tspeed_mps\x18\x03 \x01(\x02\x12\x15\n\rspin_axis_deg\x18\x04 \x01(\x02\x12\x16\n\x0etotal_spin_rpm\x18\x05 \x01(\x02\x12\x16\n\x0espin_calc_type\x18\x06 \x01(\r\x12\x11\n\tball_type\x18\x07 \x01(\r\"Q\n\x04\x43lub\x12\x11\n\tspeed_mps\x18\x01 \x01(\x02\x12\x10\n\x08\x66\x61\x63\x65_deg\x18\x02 \x01(\x02\x12\x10\n\x08path_deg\x18\x03 \x01(\x02\x12\x12\n\nattack_deg\x18\x04 \x01(\x02\"\x8b\x01\n\x05Swing\x12\x1a\n\x12\x62\x61\x63kswing_start_ms\x18\x01 \x01(\r\x12\x1a\n\x12\x64ownswing_start_ms\x18\x02 \x01(\r\x12\x11\n\timpact_ms\x18\x03 \x01(\r\x12\x1d\n\x15\x66ollow_through_end_ms\x18\x04 \x01(\r\x12\x18\n\x10recording_end_ms\x18\x05 \x01(\r')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -35,26 +35,34 @@ if not _descriptor._USE_C_DESCRIPTORS:
   _globals['_ENVELOPE']._serialized_end=97
   _globals['_EMPTY']._serialized_start=99
   _globals['_EMPTY']._serialized_end=106
-  _globals['_MONITOR']._serialized_start=108
-  _globals['_MONITOR']._serialized_end=171
-  _globals['_EVENTS']._serialized_start=173
-  _globals['_EVENTS']._serialized_end=294
-  _globals['_SUBSCRIPTION']._serialized_start=296
-  _globals['_SUBSCRIPTION']._serialized_end=338
-  _globals['_ALERT']._serialized_start=340
-  _globals['_ALERT']._serialized_end=361
-  _globals['_NOTIFICATION']._serialized_start=363
-  _globals['_NOTIFICATION']._serialized_end=409
-  _globals['_DETAILS']._serialized_start=411
-  _globals['_DETAILS']._serialized_end=472
-  _globals['_STATE']._serialized_start=474
-  _globals['_STATE']._serialized_end=495
-  _globals['_SHOT']._serialized_start=497
-  _globals['_SHOT']._serialized_end=616
-  _globals['_BALL']._serialized_start=619
-  _globals['_BALL']._serialized_end=790
-  _globals['_CLUB']._serialized_start=792
-  _globals['_CLUB']._serialized_end=873
-  _globals['_SWING']._serialized_start=876
-  _globals['_SWING']._serialized_end=1015
+  _globals['_MONITOR']._serialized_start=109
+  _globals['_MONITOR']._serialized_end=248
+  _globals['_STATUSREPLY']._serialized_start=250
+  _globals['_STATUSREPLY']._serialized_end=290
+  _globals['_WAKEREPLY']._serialized_start=292
+  _globals['_WAKEREPLY']._serialized_end=320
+  _globals['_EVENTS']._serialized_start=323
+  _globals['_EVENTS']._serialized_end=493
+  _globals['_SUBSCRIPTION']._serialized_start=495
+  _globals['_SUBSCRIPTION']._serialized_end=537
+  _globals['_SUBSCRIPTIONREPLY']._serialized_start=539
+  _globals['_SUBSCRIPTIONREPLY']._serialized_end=593
+  _globals['_ALERTRESULT']._serialized_start=595
+  _globals['_ALERTRESULT']._serialized_end=652
+  _globals['_ALERT']._serialized_start=654
+  _globals['_ALERT']._serialized_end=675
+  _globals['_NOTIFICATION']._serialized_start=677
+  _globals['_NOTIFICATION']._serialized_end=723
+  _globals['_DETAILS']._serialized_start=725
+  _globals['_DETAILS']._serialized_end=786
+  _globals['_STATE']._serialized_start=788
+  _globals['_STATE']._serialized_end=809
+  _globals['_SHOT']._serialized_start=811
+  _globals['_SHOT']._serialized_end=930
+  _globals['_BALL']._serialized_start=933
+  _globals['_BALL']._serialized_end=1104
+  _globals['_CLUB']._serialized_start=1106
+  _globals['_CLUB']._serialized_end=1187
+  _globals['_SWING']._serialized_start=1190
+  _globals['_SWING']._serialized_end=1329
 # @@protoc_insertion_point(module_scope)

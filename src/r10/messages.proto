@@ -11,14 +11,24 @@ message Envelope {
 message Empty {}
 message Monitor {
   optional Empty status = 1;
+  optional StatusReply status_reply = 2;
   optional Empty wake = 3;
+  optional WakeReply wake_reply = 4;
 }
+message StatusReply { optional State state = 1; }
+message WakeReply { optional uint32 outcome = 1; }
 message Events {
   optional Subscription subscribe = 1;
+  optional SubscriptionReply subscribe_reply = 2;
   optional Notification notification = 3;
   optional Empty capabilities = 4;
 }
 message Subscription { repeated Alert alerts = 1; }
+message SubscriptionReply { repeated AlertResult results = 1; }
+message AlertResult {
+  optional uint32 outcome = 1;
+  optional Alert alert = 2;
+}
 message Alert { optional uint32 type = 1; }
 message Notification { optional Details details = 1001; }
 message Details {

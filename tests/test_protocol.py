@@ -89,3 +89,32 @@ def test_unrelated_response_does_not_advance_session():
         p.chunks(1, p.acknowledge(unrelated))
     )
     assert session.waiting_for == "wake"
+
+
+def test_startup_reply_fields():
+    def decode(hex_data):
+        data = bytes.fromhex(hex_data)
+        return p.describe(p.HEADER.pack(p.RESPONSE, 1, 0, len(data), len(data)) + data)
+
+    assert decode("b2020422020800")["wake"] == "woken"
+    assert decode("b2020612040a020801")["state"] == "interference_test"
+    assert decode("f2010a12080a06080012020808")["subscriptions"] == [
+        {"topic": 8, "outcome": "accepted"}
+    ]
+
+
+def test_device_info_omits_private_id_and_advances_no_request():
+    payload = bytes.fromhex("a0139600260e12345678c2010002")
+    event = p.describe(payload)
+    assert event["device"] == {
+        "product": 3622,
+        "protocol": 150,
+        "software_version_raw": 450,
+        "max_packet_bytes": 512,
+    }
+    session = ShotSession()
+    list(session.advance(b"", {"session": 1}, b""))
+    replies = list(session.advance(b"\x01", event, payload))
+    assert replies == list(p.chunks(1, bytes.fromhex("8813a01300")))
+    assert session.waiting_for == "wake"
+    assert p.acknowledge(bytes.fromhex("ba1300")) == bytes.fromhex("8813ba1300")

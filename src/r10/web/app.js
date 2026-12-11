@@ -25,12 +25,31 @@
     camera: {
       yaw: 0, // radians offset around target
       pitch: 0, // radians offset
-      height: 1.6,
+      height: 1.3,
       fov: 54,
       zoom: 1.0,
     },
     bgImage: null,
-    bgOpacity: 0.85,
+    bgOpacity: 1.0,
+    ar: {
+      mode: "off", // "off" | "camera" | "video" | "photo"
+      stream: null,
+      devices: [],
+      deviceId: "",
+      yawDeg: 0,
+      pitchDeg: 8,
+      rollDeg: 0,
+      depthMode: "height",
+      manualDepthM: 3.0,
+      showGuides: true,
+      lastCvTs: 0,
+      photoDirty: false,
+      previewAnchor: null, // frozen anchor when previewing an offline shot in AR mode
+      pendingLaunchAnchor: null, // frozen anchor immediately after optical launch while awaiting R10
+      lastShotReceivedTs: 0,
+      tracker: new window.R10CV.GolfBallTracker(),
+    },
+    knownServerShotCount: 0,
     env: {
       altitude_m: 0,
       temperature_c: 20,
@@ -47,6 +66,14 @@
     },
     originals: new Map(), // id -> deep copy of original shot ball dict
     simDebounce: null,
+    ble: {
+      active: false,
+      address: null,
+      output: null,
+      devices: [],
+      scanning: false,
+      connecting: false,
+    },
   };
 
   // DOM helpers
@@ -56,6 +83,7 @@
   const sideCanvas = $("side-canvas");
   const topCanvas = $("top-canvas");
   const clubCanvas = $("club-canvas");
+  const arVideo = $("ar-video");
 
   function allShotRecords() {
     return [...state.shots, ...state.presets];
@@ -191,10 +219,192 @@
     });
   }
 
-  // API Calls
+  // API Calls & R10 Bluetooth UI
+  function renderBleUI(liveStatus) {
+    const btn = $("btn-ble-toggle");
+    const lbl = $("ble-btn-label");
+    const badge = $("ble-pop-state");
+    const detail = $("ble-pop-detail");
+    const btnAuto = $("btn-ble-autoconnect");
+    const btnScan = $("btn-ble-scan");
+    const btnDisc = $("btn-ble-disconnect");
+
+    const st = liveStatus?.state || "idle";
+    const isBusy =
+      state.ble.scanning ||
+      state.ble.connecting ||
+      ["scanning", "connecting", "handshake"].includes(st);
+    const isLive =
+      state.ble.active &&
+      ["ready", "waiting", "recording", "processing", "interference_test", "standby"].includes(st);
+
+    btn.classList.remove("connected", "busy");
+    if (isLive) {
+      btn.classList.add("connected");
+      lbl.textContent = st === "processing" ? "R10 Processing" : "R10 Connected";
+      badge.textContent = st;
+    } else if (isBusy) {
+      btn.classList.add("busy");
+      lbl.textContent = state.ble.scanning ? "Scanning…" : "Connecting…";
+      badge.textContent = state.ble.scanning ? "scanning" : st;
+    } else {
+      lbl.textContent = "Connect R10";
+      badge.textContent = st === "error" ? "error" : "disconnected";
+    }
+
+    if (liveStatus?.detail && liveStatus.mode !== "offline") {
+      detail.textContent = state.ble.output
+        ? `${liveStatus.detail} · Recording to ${state.ble.output}`
+        : liveStatus.detail;
+    } else {
+      detail.textContent =
+        "Click Auto-Connect to wake and pair with your Garmin Approach R10 over Bluetooth.";
+    }
+
+    btnAuto.disabled = isBusy;
+    btnScan.disabled = isBusy;
+    btnAuto.classList.toggle("hidden", state.ble.active);
+    btnDisc.classList.toggle("hidden", !state.ble.active);
+
+    const list = $("ble-device-list");
+    list.innerHTML = "";
+    const devices = state.ble.devices || [];
+    if (devices.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "pane-desc";
+      empty.style.margin = "2px 0 0";
+      empty.textContent = "No R10 devices cached yet. Click Scan Nearby or Auto-Connect.";
+      list.appendChild(empty);
+      return;
+    }
+
+    for (const dev of devices) {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = `ble-device-row${
+        state.ble.active && state.ble.address === dev.address ? " active-dev" : ""
+      }`;
+      const rssiText =
+        dev.rssi != null ? `${dev.rssi} dBm` : dev.saved ? "Saved" : "Ready";
+      row.innerHTML = `<div><div class="ble-dev-name">${dev.name || "Approach R10"}</div><div class="ble-dev-addr">${dev.address}</div></div><span class="ble-dev-rssi">${rssiText}</span>`;
+      row.addEventListener("click", () => bleConnect(dev.address));
+      list.appendChild(row);
+    }
+  }
+
+  function applyBleState(bleData) {
+    if (!bleData) return;
+    state.ble.active = !!bleData.active;
+    state.ble.address = bleData.address || null;
+    state.ble.output = bleData.output || null;
+    if (Array.isArray(bleData.devices)) state.ble.devices = bleData.devices;
+    renderBleUI(bleData.status);
+  }
+
+  async function bleScan() {
+    state.ble.scanning = true;
+    renderBleUI({ mode: "live", state: "scanning", detail: "Scanning for nearby Approach R10..." });
+    try {
+      const res = await fetch("/api/ble/scan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ timeout: 4.5 }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        $("ble-pop-detail").textContent = data.error || "Bluetooth scan failed.";
+      } else {
+        applyBleState(data.ble);
+        if ((data.devices || []).length === 0) {
+          $("ble-pop-detail").textContent =
+            "No Approach R10 advertising right now. Power on your R10 and close Garmin Golf.";
+        }
+      }
+    } catch (err) {
+      $("ble-pop-detail").textContent = `Scan error: ${err.message || err}`;
+    } finally {
+      state.ble.scanning = false;
+      renderBleUI();
+    }
+  }
+
+  async function bleConnect(address = null) {
+    state.ble.connecting = true;
+    renderBleUI({
+      mode: "live",
+      state: "connecting",
+      detail: address ? `Connecting to ${address.slice(0, 8)}...` : "Auto-connecting to Approach R10...",
+    });
+    try {
+      const res = await fetch("/api/ble/connect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ address }),
+      });
+      const data = await res.json();
+      if (data.ble) applyBleState(data.ble);
+      if (!res.ok) {
+        $("ble-pop-detail").textContent = data.error || "Failed to connect to R10.";
+      }
+    } catch (err) {
+      $("ble-pop-detail").textContent = `Connect error: ${err.message || err}`;
+    } finally {
+      state.ble.connecting = false;
+      renderBleUI();
+    }
+  }
+
+  async function bleDisconnect() {
+    try {
+      const res = await fetch("/api/ble/disconnect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const data = await res.json();
+      if (data.ble) applyBleState(data.ble);
+    } catch (err) {
+      $("ble-pop-detail").textContent = `Disconnect error: ${err.message || err}`;
+    }
+  }
+
   function updateLiveStatus(status) {
     const pill = $("live-pill");
     const text = $("live-pill-text");
+    if (status && ["error", "disconnected"].includes(status.state)) {
+      state.ble.active = false;
+    } else if (
+      status &&
+      status.mode === "live" &&
+      ["scanning", "connecting", "handshake", "ready", "waiting", "recording", "processing"].includes(
+        status.state
+      )
+    ) {
+      state.ble.active = true;
+    }
+
+    // Freeze the golf ball's pre-shot position the instant R10 detects swing start / processing
+    if (isARActive() && status) {
+      if (status.state === "recording") {
+        state.ar.tracker.capturePreShotAnchor("r10_recording");
+      } else if (status.state === "processing") {
+        state.ar.tracker.capturePreShotAnchor("r10_processing");
+      } else if (status.state === "waiting") {
+        // Practice swing / misread returned to waiting without a shot: clear stale pre-shot snapshot
+        if (performance.now() - state.ar.lastShotReceivedTs > 2000) {
+          state.ar.tracker.clearPendingPreShot();
+        }
+        if (
+          state.ar.pendingLaunchAnchor &&
+          performance.now() - state.ar.pendingLaunchAnchor.ts > 6000
+        ) {
+          state.ar.pendingLaunchAnchor = null;
+        }
+      }
+    }
+
+    renderBleUI(status);
+
     if (!status || status.mode === "offline") {
       pill.classList.add("hidden");
       return;
@@ -217,31 +427,78 @@
     );
   }
 
+  async function ingestLiveShot(raw) {
+    if (!raw || state.shots.some((s) => s.id === raw.id)) return false;
+    // Synchronously capture pre-shot ball position BEFORE any await so next balls cannot overwrite it
+    const tr = state.ar.tracker;
+    const preShotAnchor = isARActive()
+      ? tr.consumePreShotAnchor() || state.ar.pendingLaunchAnchor || tr.anchor || tr.ball
+      : null;
+    state.ar.pendingLaunchAnchor = null;
+    state.ar.lastShotReceivedTs = performance.now();
+    const [prepared] = prepareRecords([raw], state.shots.length, true);
+    if (preShotAnchor) {
+      prepared._arAnchor = {
+        u: preShotAnchor.u,
+        v: preShotAnchor.v,
+        rNorm: preShotAnchor.rNorm,
+        source: "pre_shot",
+      };
+    }
+    if (hasCustomEnvironment()) {
+      await resimulateShot(prepared);
+    }
+    state.shots.unshift(prepared);
+    state.knownServerShotCount = Math.max(state.knownServerShotCount, state.shots.length);
+    renderShotLists();
+    selectShot(prepared.id, true);
+    return true;
+  }
+
   function connectLiveStream() {
-    if (typeof EventSource === "undefined") return;
-    const es = new EventSource("/api/stream");
-    es.addEventListener("status", (ev) => {
-      try {
-        updateLiveStatus(JSON.parse(ev.data));
-      } catch {
-        // ignore malformed status
-      }
-    });
-    es.addEventListener("shot", async (ev) => {
-      try {
-        const raw = JSON.parse(ev.data);
-        if (state.shots.some((s) => s.id === raw.id)) return;
-        const [prepared] = prepareRecords([raw], state.shots.length, true);
-        if (hasCustomEnvironment()) {
-          await resimulateShot(prepared);
+    if (typeof EventSource !== "undefined") {
+      const es = new EventSource("/api/stream");
+      es.addEventListener("status", (ev) => {
+        try {
+          updateLiveStatus(JSON.parse(ev.data));
+        } catch {
+          // ignore malformed status
         }
-        state.shots.unshift(prepared);
-        renderShotLists();
-        selectShot(prepared.id, true);
-      } catch (err) {
-        console.error("Failed to process live shot event:", err);
+      });
+      es.addEventListener("shot", async (ev) => {
+        try {
+          await ingestLiveShot(JSON.parse(ev.data));
+        } catch (err) {
+          console.error("Failed to process live shot event:", err);
+        }
+      });
+    }
+
+    // Lightweight SSE-backup sync (1.5s): protects iOS Safari over self-signed HTTPS if SSE stalls
+    setInterval(async () => {
+      try {
+        const res = await fetch("/api/health", { cache: "no-store" });
+        if (!res.ok) return;
+        const h = await res.json();
+        if (h.live) updateLiveStatus(h.live);
+        if (typeof h.shot_count === "number" && h.shot_count > state.knownServerShotCount) {
+          const sRes = await fetch("/api/shots", { cache: "no-store" });
+          if (!sRes.ok) return;
+          const sData = await sRes.json();
+          const serverShots = sData.shots || [];
+          state.knownServerShotCount = serverShots.length;
+          // Ingest any brand-new shots (newest first, preserving order)
+          const newestMissing = serverShots.filter(
+            (s) => !state.shots.some((existing) => existing.id === s.id)
+          );
+          for (let i = newestMissing.length - 1; i >= 0; i--) {
+            await ingestLiveShot(newestMissing[i]);
+          }
+        }
+      } catch {
+        // ignore transient network glitches
       }
-    });
+    }, 1500);
   }
 
   async function loadInitialShots() {
@@ -249,7 +506,9 @@
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     state.shots = prepareRecords(data.shots || [], 0, true);
+    state.knownServerShotCount = state.shots.length;
     state.presets = prepareRecords(data.presets || [], state.shots.length, false);
+    if (data.ble) applyBleState(data.ble);
     if (data.live) updateLiveStatus(data.live);
 
     if (state.shots.length > 0) {
@@ -316,12 +575,29 @@
   }
 
   // Selection & Playback
+  function capturePreviewAnchorIfNeeded(rec) {
+    if (!isARActive() || !rec || rec._arAnchor) return;
+    const tr = state.ar.tracker;
+    const src = tr.preShotAnchor || tr.launchAnchor || tr.anchor || tr.ball;
+    if (src) {
+      state.ar.previewAnchor = {
+        u: src.u,
+        v: src.v,
+        rNorm: src.rNorm,
+        source: "preview",
+      };
+    }
+  }
+
   function selectShot(id, autoPlay = false) {
     state.selectedId = id;
     const rec = getSelectedShot();
     if (rec) {
       rec._visible = true;
       syncSandboxSliders(rec);
+      if (isARActive()) {
+        capturePreviewAnchorIfNeeded(rec);
+      }
     }
     renderShotLists();
     if (autoPlay) {
@@ -333,6 +609,9 @@
   }
 
   function restartPlayback() {
+    if (isARActive()) {
+      capturePreviewAnchorIfNeeded(getSelectedShot());
+    }
     state.playback.t = 0;
     state.playback.playing = true;
     state.playback.lastFrameTs = performance.now();
@@ -751,6 +1030,165 @@
     return { ctx, w, h };
   }
 
+  // AR Camera, Video & CV Ball Tracking Helpers
+  function isARActive() {
+    return state.ar.mode !== "off";
+  }
+
+  function updateARChrome() {
+    const active = isARActive();
+    $("cv-hud").classList.toggle("hidden", !active);
+    $("ar-canvas-actions").classList.toggle("hidden", !active);
+    $("btn-ar-camera").classList.toggle("active", state.ar.mode === "camera");
+    $("btn-ar-camera").textContent = state.ar.mode === "camera" ? "Stop Camera" : "AR Camera";
+    $("btn-ar-start-pane").textContent = state.ar.mode === "camera" ? "Stop Camera" : "Start Camera";
+    $("btn-ar-switch-cam").classList.toggle(
+      "hidden",
+      state.ar.mode !== "camera" || state.ar.devices.length < 2
+    );
+    $("canvas-hint").textContent = active
+      ? "Tap golf ball to CV lock · Drag to align target & horizon · Double-click to auto-scan"
+      : "Drag to orbit · Scroll to zoom · Space to play/pause";
+  }
+
+  function updateCVStatusHUD(depthM, primaryShot) {
+    const tr = state.ar.tracker;
+    const hud = $("cv-hud");
+    const txt = $("cv-status-text");
+    hud.classList.remove("locked", "launched");
+
+    const pinnedTag = primaryShot?._arAnchor ? " · Tracer pinned to pre-shot" : "";
+
+    if (tr.status === "locked") {
+      hud.classList.add("locked");
+      const gTxt = tr.requireGreen ? ` · Green ${Math.round((tr.greenSupport || 0) * 100)}%` : "";
+      txt.textContent = `CV: Ball Locked (${Math.round(tr.confidence * 100)}%${gTxt})${pinnedTag}`;
+    } else if (tr.status === "launched") {
+      hud.classList.add("launched");
+      txt.textContent = "CV: Ball Launched — pre-shot origin frozen";
+    } else if (tr.status === "manual") {
+      hud.classList.add("locked");
+      txt.textContent = `AR: Manual Tee Anchor${pinnedTag}`;
+    } else if (tr.requireGreen && tr.greenCoverage < 0.015) {
+      txt.textContent = "CV: Aim at green turf/mat (or lower Green Strictness)";
+    } else if (tr.requireGreen) {
+      txt.textContent = `CV: Scanning green turf (${Math.round(tr.greenCoverage * 100)}%)${pinnedTag}`;
+    } else {
+      txt.textContent = `CV: Searching for golf ball…${pinnedTag}`;
+    }
+
+    if (depthM != null) {
+      $("v-ar-depth").textContent = `${depthM.toFixed(1)} m`;
+    }
+    if (tr.fps > 0) {
+      $("v-cv-fps").textContent = `${tr.lastDetectMs.toFixed(1)} ms`;
+    }
+  }
+
+  async function refreshCameraDevices() {
+    if (!navigator.mediaDevices?.enumerateDevices) return;
+    try {
+      const all = await navigator.mediaDevices.enumerateDevices();
+      const cams = all.filter((d) => d.kind === "videoinput");
+      state.ar.devices = cams;
+      const sel = $("ar-camera-select");
+      const current = state.ar.deviceId;
+      sel.innerHTML = '<option value="">Default (Rear / Back Camera)</option>';
+      cams.forEach((cam, i) => {
+        const opt = document.createElement("option");
+        opt.value = cam.deviceId;
+        opt.textContent = cam.label || `Camera ${i + 1}`;
+        if (cam.deviceId === current) opt.selected = true;
+        sel.appendChild(opt);
+      });
+      updateARChrome();
+    } catch {
+      // ignore permission-limited device enumeration
+    }
+  }
+
+  function stopARSource() {
+    if (state.ar.stream) {
+      for (const track of state.ar.stream.getTracks()) track.stop();
+      state.ar.stream = null;
+    }
+    if (arVideo.srcObject) arVideo.srcObject = null;
+    if (arVideo.src) {
+      URL.revokeObjectURL(arVideo.src);
+      arVideo.removeAttribute("src");
+      arVideo.load();
+    }
+    state.bgImage = null;
+    state.ar.mode = "off";
+    state.ar.previewAnchor = null;
+    state.ar.pendingLaunchAnchor = null;
+    state.ar.tracker.clearAnchor();
+    $("main-canvas-card").classList.remove("ar-fullscreen");
+    updateARChrome();
+    updateUI();
+  }
+
+  async function startARCamera(deviceId = "") {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      alert(
+        "Camera access is unavailable in this browser context. If opening on your phone over Wi-Fi, start the server with:\n\nr10 trace --ar"
+      );
+      return;
+    }
+    stopARSource();
+
+    const videoConstraints = deviceId
+      ? { deviceId: { exact: deviceId }, width: { ideal: 1920 }, height: { ideal: 1080 } }
+      : { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } };
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: videoConstraints,
+        audio: false,
+      });
+      state.ar.stream = stream;
+      state.ar.deviceId = deviceId;
+      state.ar.mode = "camera";
+      state.ar.previewAnchor = null;
+      state.ar.pendingLaunchAnchor = null;
+      state.ar.tracker.reset();
+      arVideo.srcObject = stream;
+      await arVideo.play();
+      await refreshCameraDevices();
+      updateARChrome();
+      drawMain3D();
+    } catch (err) {
+      alert(`Could not start camera: ${err.message || err}`);
+      stopARSource();
+    }
+  }
+
+  function startARVideoFile(file) {
+    stopARSource();
+    const url = URL.createObjectURL(file);
+    arVideo.src = url;
+    arVideo.loop = true;
+    arVideo.muted = true;
+    state.ar.mode = "video";
+    state.ar.tracker.reset();
+    arVideo.play().catch(() => {});
+    updateARChrome();
+    drawMain3D();
+  }
+
+  function drawCoverMedia(ctx, source, w, h, opacity) {
+    const sw = source.videoWidth || source.naturalWidth || source.width;
+    const sh = source.videoHeight || source.naturalHeight || source.height;
+    if (!sw || !sh) return;
+    const scale = Math.max(w / sw, h / sh);
+    const dw = sw * scale;
+    const dh = sh * scale;
+    ctx.save();
+    ctx.globalAlpha = opacity;
+    ctx.drawImage(source, (w - dw) * 0.5, (h - dh) * 0.5, dw, dh);
+    ctx.restore();
+  }
+
   // Render Main 3D Broadcast Driving Range & Shot Tracer
   function drawMain3D() {
     const { ctx, w, h } = syncCanvasSize(tracerCanvas);
@@ -758,55 +1196,127 @@
     const primary = getSelectedShot();
     const t = state.playback.t;
 
-    const cam = computeCamera(visible, primary, t);
-
-    // Compute horizon line Y
-    const horizonPt = project([cam.pos[0] + cam.forward[0] * 1000, 0, cam.pos[2] + cam.forward[2] * 1000], cam, w, h);
-    const horizonY = horizonPt ? Math.max(0, Math.min(h, horizonPt.y)) : h * 0.44;
-
-    if (state.bgImage) {
-      // Draw user driving range photo backdrop
+    // AR Camera / Swing Video / CV-Locked Photo Mode
+    if (isARActive()) {
       ctx.fillStyle = "#060a10";
       ctx.fillRect(0, 0, w, h);
-      const img = state.bgImage;
-      const scale = Math.max(w / img.width, h / img.height);
-      const dw = img.width * scale;
-      const dh = img.height * scale;
-      ctx.save();
-      ctx.globalAlpha = state.bgOpacity;
-      ctx.drawImage(img, (w - dw) / 2, (h - dh) / 2, dw, dh);
-      ctx.restore();
-    } else {
-      // Broadcast Twilight Sky Gradient
-      const sky = ctx.createLinearGradient(0, 0, 0, Math.max(10, horizonY + 20));
-      sky.addColorStop(0, "#081426");
-      sky.addColorStop(0.55, "#112842");
-      sky.addColorStop(0.88, "#1e3d57");
-      sky.addColorStop(1, "#2a4e60");
-      ctx.fillStyle = sky;
-      ctx.fillRect(0, 0, w, Math.min(h, horizonY + 4));
 
-      // Ground Turf Gradient
-      const turf = ctx.createLinearGradient(0, horizonY, 0, h);
-      turf.addColorStop(0, "#10271d");
-      turf.addColorStop(0.3, "#143524");
-      turf.addColorStop(1, "#0d2418");
-      ctx.fillStyle = turf;
-      ctx.fillRect(0, horizonY, w, h - horizonY);
-
-      // Subtle distant treeline silhouette along horizon
-      if (state.cameraPreset !== "top") {
-        ctx.fillStyle = "rgba(8, 22, 18, 0.72)";
-        ctx.beginPath();
-        ctx.moveTo(0, horizonY + 2);
-        for (let x = 0; x <= w; x += 18) {
-          const bump = 4 + Math.sin(x * 0.03) * 4 + Math.cos(x * 0.09) * 3;
-          ctx.lineTo(x, horizonY - bump);
+      const now = performance.now();
+      let mediaSource = null;
+      if ((state.ar.mode === "camera" || state.ar.mode === "video") && arVideo.readyState >= 2) {
+        mediaSource = arVideo;
+        drawCoverMedia(ctx, arVideo, w, h, state.bgOpacity);
+        if (now - state.ar.lastCvTs >= 33) {
+          state.ar.lastCvTs = now;
+          state.ar.tracker.processFrame(arVideo, w, h);
         }
-        ctx.lineTo(w, horizonY + 2);
-        ctx.closePath();
-        ctx.fill();
+      } else if (state.ar.mode === "photo" && state.bgImage) {
+        mediaSource = state.bgImage;
+        drawCoverMedia(ctx, state.bgImage, w, h, state.bgOpacity);
+        if (state.ar.photoDirty) {
+          state.ar.photoDirty = false;
+          state.ar.tracker.processFrame(state.bgImage, w, h);
+        }
       }
+
+      const arOpts = {
+        fovYDeg: state.camera.fov,
+        yawDeg: state.ar.yawDeg,
+        pitchDeg: state.ar.pitchDeg,
+        rollDeg: state.ar.rollDeg,
+        cameraHeightM: state.camera.height,
+        depthMode: state.ar.depthMode,
+        manualDepthM: state.ar.manualDepthM,
+      };
+
+      const tr = state.ar.tracker;
+      const liveAnchor = tr.anchor ||
+        tr.ball || { u: 0.5, v: 0.78, rNorm: 0.015, source: "default" };
+      const liveProj = window.R10CV.createARProjection(w, h, liveAnchor, arOpts);
+
+      window.R10CV.drawARGuides(ctx, w, h, liveProj, tr, state.units, state.ar.showGuides);
+
+      // Auto-expire launch pulse after 5s if no R10 shot arrived (e.g. ball picked up by hand)
+      if (state.ar.pendingLaunchAnchor && now - state.ar.pendingLaunchAnchor.ts > 5000) {
+        state.ar.pendingLaunchAnchor = null;
+      }
+
+      if (state.ar.pendingLaunchAnchor) {
+        const launchProj = window.R10CV.createARProjection(
+          w,
+          h,
+          state.ar.pendingLaunchAnchor,
+          arOpts
+        );
+        window.R10CV.drawLaunchPulse(ctx, w, h, launchProj, now);
+      }
+
+      const ordered = [...visible].sort((a, b) =>
+        a.id === state.selectedId ? 1 : b.id === state.selectedId ? -1 : 0
+      );
+      for (const rec of ordered) {
+        const isPrimary = rec.id === state.selectedId;
+        // Project each shot from its own frozen pre-shot ball position — NOT whatever new ball is on green
+        const shotAnchor =
+          rec._arAnchor ||
+          tr.launchAnchor ||
+          tr.preShotAnchor ||
+          state.ar.previewAnchor ||
+          liveAnchor;
+        const shotProj = window.R10CV.createARProjection(w, h, shotAnchor, arOpts);
+        if (rec._arAnchor || state.ar.previewAnchor) {
+          window.R10CV.drawShotOriginMarker(ctx, w, h, shotProj, rec._color, isPrimary);
+        }
+        drawShotArc3D(ctx, shotProj.project, rec, t, isPrimary);
+      }
+
+      if (mediaSource) {
+        updateCVStatusHUD(liveProj.depthM, primary);
+      }
+      updateTVBug(primary, t);
+      return;
+    }
+
+    const cam = computeCamera(visible, primary, t);
+    const projectFn = (pt) => project(pt, cam, w, h);
+
+    // Compute horizon line Y
+    const horizonPt = projectFn([
+      cam.pos[0] + cam.forward[0] * 1000,
+      0,
+      cam.pos[2] + cam.forward[2] * 1000,
+    ]);
+    const horizonY = horizonPt ? Math.max(0, Math.min(h, horizonPt.y)) : h * 0.44;
+
+    // Broadcast Twilight Sky Gradient
+    const sky = ctx.createLinearGradient(0, 0, 0, Math.max(10, horizonY + 20));
+    sky.addColorStop(0, "#081426");
+    sky.addColorStop(0.55, "#112842");
+    sky.addColorStop(0.88, "#1e3d57");
+    sky.addColorStop(1, "#2a4e60");
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, w, Math.min(h, horizonY + 4));
+
+    // Ground Turf Gradient
+    const turf = ctx.createLinearGradient(0, horizonY, 0, h);
+    turf.addColorStop(0, "#10271d");
+    turf.addColorStop(0.3, "#143524");
+    turf.addColorStop(1, "#0d2418");
+    ctx.fillStyle = turf;
+    ctx.fillRect(0, horizonY, w, h - horizonY);
+
+    // Subtle distant treeline silhouette along horizon
+    if (state.cameraPreset !== "top") {
+      ctx.fillStyle = "rgba(8, 22, 18, 0.72)";
+      ctx.beginPath();
+      ctx.moveTo(0, horizonY + 2);
+      for (let x = 0; x <= w; x += 18) {
+        const bump = 4 + Math.sin(x * 0.03) * 4 + Math.cos(x * 0.09) * 3;
+        ctx.lineTo(x, horizonY - bump);
+      }
+      ctx.lineTo(w, horizonY + 2);
+      ctx.closePath();
+      ctx.fill();
     }
 
     // Draw Driving Range Grid, Mowed Stripes, Distance Arcs & Target Flags
@@ -814,26 +1324,24 @@
     const maxRangeM = 320;
     const fairwayHalfW = 42;
 
-    // Alternating mowed grass bands (only when no photo backdrop)
-    if (!state.bgImage) {
-      for (let z = 0; z < maxRangeM; z += stepUnit * 0.5) {
-        const z2 = z + stepUnit * 0.5;
-        const idx = Math.round(z / (stepUnit * 0.5));
-        if (idx % 2 !== 0) continue;
-        const p1 = project([-fairwayHalfW, 0, z], cam, w, h);
-        const p2 = project([fairwayHalfW, 0, z], cam, w, h);
-        const p3 = project([fairwayHalfW, 0, z2], cam, w, h);
-        const p4 = project([-fairwayHalfW, 0, z2], cam, w, h);
-        if (p1 && p2 && p3 && p4) {
-          ctx.fillStyle = "rgba(56, 229, 140, 0.045)";
-          ctx.beginPath();
-          ctx.moveTo(p1.x, p1.y);
-          ctx.lineTo(p2.x, p2.y);
-          ctx.lineTo(p3.x, p3.y);
-          ctx.lineTo(p4.x, p4.y);
-          ctx.closePath();
-          ctx.fill();
-        }
+    // Alternating mowed grass bands
+    for (let z = 0; z < maxRangeM; z += stepUnit * 0.5) {
+      const z2 = z + stepUnit * 0.5;
+      const idx = Math.round(z / (stepUnit * 0.5));
+      if (idx % 2 !== 0) continue;
+      const p1 = projectFn([-fairwayHalfW, 0, z]);
+      const p2 = projectFn([fairwayHalfW, 0, z]);
+      const p3 = projectFn([fairwayHalfW, 0, z2]);
+      const p4 = projectFn([-fairwayHalfW, 0, z2]);
+      if (p1 && p2 && p3 && p4) {
+        ctx.fillStyle = "rgba(56, 229, 140, 0.045)";
+        ctx.beginPath();
+        ctx.moveTo(p1.x, p1.y);
+        ctx.lineTo(p2.x, p2.y);
+        ctx.lineTo(p3.x, p3.y);
+        ctx.lineTo(p4.x, p4.y);
+        ctx.closePath();
+        ctx.fill();
       }
     }
 
@@ -851,7 +1359,7 @@
       ctx.beginPath();
       let started = false;
       for (let z = 0; z <= maxRangeM; z += 10) {
-        const p = project([line.x, 0, z], cam, w, h);
+        const p = projectFn([line.x, 0, z]);
         if (!p) continue;
         if (!started) {
           ctx.moveTo(p.x, p.y);
@@ -873,7 +1381,7 @@
       let started = false;
       for (let ang = -24; ang <= 24; ang += 3) {
         const rad = (ang * Math.PI) / 180;
-        const p = project([Math.sin(rad) * distM, 0, Math.cos(rad) * distM], cam, w, h);
+        const p = projectFn([Math.sin(rad) * distM, 0, Math.cos(rad) * distM]);
         if (!p) continue;
         if (!started) {
           ctx.moveTo(p.x, p.y);
@@ -885,8 +1393,8 @@
       ctx.stroke();
 
       // Yardage label & small flagstick on target line
-      const flagBase = project([0, 0, distM], cam, w, h);
-      const flagTop = project([0, 3.2, distM], cam, w, h);
+      const flagBase = projectFn([0, 0, distM]);
+      const flagTop = projectFn([0, 3.2, distM]);
       if (flagBase && flagTop && flagBase.x > -40 && flagBase.x < w + 40) {
         // Subtle green oval
         const gRx = Math.max(4, Math.min(26, flagBase.scale * 4.2));
@@ -922,7 +1430,7 @@
     }
 
     // Tee mat indicator at (0, 0, 0)
-    const teeP = project([0, 0, 0], cam, w, h);
+    const teeP = projectFn([0, 0, 0]);
     if (teeP) {
       ctx.fillStyle = "rgba(255,255,255,0.65)";
       ctx.beginPath();
@@ -936,14 +1444,14 @@
     );
 
     for (const rec of ordered) {
-      drawShotArc3D(ctx, cam, w, h, rec, t, rec.id === state.selectedId);
+      drawShotArc3D(ctx, projectFn, rec, t, rec.id === state.selectedId);
     }
 
     // Update live TV Corner Bug
     updateTVBug(primary, t);
   }
 
-  function drawShotArc3D(ctx, cam, w, h, rec, t, isPrimary) {
+  function drawShotArc3D(ctx, projectFn, rec, t, isPrimary) {
     const flight = rec.flight;
     if (!flight || !flight.points || flight.points.length < 2) return;
 
@@ -965,9 +1473,7 @@
     if (activePts.length === 0) activePts.push(pts[0]);
 
     // 1. Ground Shadow Path (y = 0)
-    const shadowScreen = activePts
-      .map((p) => project([p.x_m, 0, p.z_m], cam, w, h))
-      .filter(Boolean);
+    const shadowScreen = activePts.map((p) => projectFn([p.x_m, 0, p.z_m])).filter(Boolean);
     if (shadowScreen.length >= 2) {
       ctx.save();
       ctx.strokeStyle = isPrimary ? "rgba(0, 0, 0, 0.42)" : "rgba(0, 0, 0, 0.22)";
@@ -991,9 +1497,7 @@
       if (t < roll[roll.length - 1].t_s) {
         activeRoll.push(samplePointAtTime(flight, t));
       }
-      const rollScreen = activeRoll
-        .map((p) => project([p.x_m, p.y_m, p.z_m], cam, w, h))
-        .filter(Boolean);
+      const rollScreen = activeRoll.map((p) => projectFn([p.x_m, p.y_m, p.z_m])).filter(Boolean);
       if (rollScreen.length >= 2) {
         ctx.save();
         ctx.strokeStyle = color;
@@ -1010,10 +1514,8 @@
       }
     }
 
-    // 3. Glowing Broadcast Tracer Ribbon (segmented for perspective taper)
-    const arcScreen = activePts
-      .map((p) => project([p.x_m, p.y_m, p.z_m], cam, w, h))
-      .filter(Boolean);
+    // 3. Glowing Broadcast Tracer Ribbon
+    const arcScreen = activePts.map((p) => projectFn([p.x_m, p.y_m, p.z_m])).filter(Boolean);
 
     if (arcScreen.length >= 2) {
       ctx.save();
@@ -1022,10 +1524,10 @@
 
       // Outer broadcast bloom
       ctx.strokeStyle = color;
-      ctx.globalAlpha = isPrimary ? 0.26 : 0.14;
+      ctx.globalAlpha = isPrimary ? 0.28 : 0.14;
       ctx.shadowColor = color;
       ctx.shadowBlur = isPrimary ? 18 : 8;
-      ctx.lineWidth = isPrimary ? 9.5 : 5;
+      ctx.lineWidth = isPrimary ? 10 : 5;
       ctx.beginPath();
       ctx.moveTo(arcScreen[0].x, arcScreen[0].y);
       for (let i = 1; i < arcScreen.length; i++) {
@@ -1035,8 +1537,8 @@
 
       // Main vivid tracer line
       ctx.shadowBlur = isPrimary ? 8 : 0;
-      ctx.globalAlpha = isPrimary ? 0.95 : 0.55;
-      ctx.lineWidth = isPrimary ? 3.8 : 2.1;
+      ctx.globalAlpha = isPrimary ? 0.96 : 0.55;
+      ctx.lineWidth = isPrimary ? 4.0 : 2.1;
       ctx.beginPath();
       ctx.moveTo(arcScreen[0].x, arcScreen[0].y);
       for (let i = 1; i < arcScreen.length; i++) {
@@ -1047,8 +1549,8 @@
       // Bright white hot inner core (primary shot)
       if (isPrimary) {
         ctx.shadowBlur = 0;
-        ctx.strokeStyle = "rgba(255,255,255,0.82)";
-        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = "rgba(255,255,255,0.86)";
+        ctx.lineWidth = 1.5;
         ctx.beginPath();
         ctx.moveTo(arcScreen[0].x, arcScreen[0].y);
         for (let i = 1; i < arcScreen.length; i++) {
@@ -1062,8 +1564,8 @@
     // 4. Apex Callout Pin (primary shot, once ball passes apex)
     if (isPrimary && t >= m.apex_t_s && m.apex_m > 1.0) {
       const apexPt = samplePointAtTime(flight, m.apex_t_s);
-      const ap = project([apexPt.x_m, apexPt.y_m, apexPt.z_m], cam, w, h);
-      const ag = project([apexPt.x_m, 0, apexPt.z_m], cam, w, h);
+      const ap = projectFn([apexPt.x_m, apexPt.y_m, apexPt.z_m]);
+      const ag = projectFn([apexPt.x_m, 0, apexPt.z_m]);
       if (ap && ag) {
         ctx.save();
         ctx.strokeStyle = "rgba(56, 189, 248, 0.45)";
@@ -1083,7 +1585,7 @@
     // 5. Carry Landing Bullseye & Callout (once landed)
     const landPt = pts[pts.length - 1];
     if (t >= flightEndT - 0.01) {
-      const lp = project([landPt.x_m, 0, landPt.z_m], cam, w, h);
+      const lp = projectFn([landPt.x_m, 0, landPt.z_m]);
       if (lp) {
         ctx.save();
         ctx.strokeStyle = color;
@@ -1107,7 +1609,7 @@
 
     // 6. Live Animated Golf Ball
     const curPt = samplePointAtTime(flight, t);
-    const bp = project([curPt.x_m, curPt.y_m, curPt.z_m], cam, w, h);
+    const bp = projectFn([curPt.x_m, curPt.y_m, curPt.z_m]);
     if (bp) {
       const r = isPrimary ? Math.max(3.6, Math.min(7.5, bp.scale * 0.14)) : 3.2;
       ctx.save();
@@ -1387,6 +1889,7 @@
 
   // Animation loop
   function tick(now) {
+    let needMainRedraw = state.ar.mode === "camera" || state.ar.mode === "video";
     if (state.playback.playing) {
       const dt = Math.min(0.05, (now - state.playback.lastFrameTs) / 1000);
       state.playback.lastFrameTs = now;
@@ -1398,15 +1901,40 @@
         updatePlayButton();
       }
       updateTimeControls();
-      drawMain3D();
+      needMainRedraw = true;
       drawSideProfile();
       drawTopDown();
+    }
+    if (needMainRedraw) {
+      drawMain3D();
     }
     requestAnimationFrame(tick);
   }
 
   // Wire up UI event listeners
   function bindEvents() {
+    // Freeze & highlight the locked ball's exact spot when empty green turf replaces the ball
+    state.ar.tracker.onLaunch = (launchAnchor) => {
+      if (!isARActive() || !launchAnchor) return;
+      state.ar.pendingLaunchAnchor = { ...launchAnchor, ts: performance.now() };
+      drawMain3D();
+    };
+
+    // Garmin R10 Bluetooth connect popover
+    $("btn-ble-toggle").addEventListener("click", (e) => {
+      e.stopPropagation();
+      $("ble-popover").classList.toggle("hidden");
+    });
+    document.addEventListener("click", (e) => {
+      const pop = $("ble-popover");
+      if (!pop.classList.contains("hidden") && !e.target.closest(".ble-menu-wrap")) {
+        pop.classList.add("hidden");
+      }
+    });
+    $("btn-ble-autoconnect").addEventListener("click", () => bleConnect(null));
+    $("btn-ble-scan").addEventListener("click", bleScan);
+    $("btn-ble-disconnect").addEventListener("click", bleDisconnect);
+
     // Camera presets
     $("camera-presets").addEventListener("click", (e) => {
       const btn = e.target.closest("button[data-cam]");
@@ -1462,26 +1990,81 @@
       if (e.dataTransfer?.files?.length) handleFileUpload(e.dataTransfer.files);
     });
 
-    // Range Photo AR backdrop
+    // Live AR Camera toggle (topbar + Env/AR pane)
+    const toggleCamera = () => {
+      if (state.ar.mode === "camera") {
+        stopARSource();
+      } else {
+        startARCamera($("ar-camera-select").value || "");
+      }
+    };
+    $("btn-ar-camera").addEventListener("click", toggleCamera);
+    $("btn-ar-start-pane").addEventListener("click", toggleCamera);
+
+    // Camera device selector & quick switch button
+    $("ar-camera-select").addEventListener("change", (e) => {
+      state.ar.deviceId = e.target.value;
+      if (state.ar.mode === "camera") {
+        startARCamera(state.ar.deviceId);
+      }
+    });
+
+    $("btn-ar-switch-cam").addEventListener("click", () => {
+      if (state.ar.devices.length < 2) return;
+      const idx = state.ar.devices.findIndex((d) => d.deviceId === state.ar.deviceId);
+      const next = state.ar.devices[(idx + 1) % state.ar.devices.length];
+      state.ar.deviceId = next.deviceId;
+      $("ar-camera-select").value = next.deviceId;
+      startARCamera(next.deviceId);
+    });
+
+    // Fullscreen AR toggle (ideal for phone camera)
+    $("btn-ar-fullscreen").addEventListener("click", () => {
+      const card = $("main-canvas-card");
+      card.classList.toggle("ar-fullscreen");
+      $("btn-ar-fullscreen").textContent = card.classList.contains("ar-fullscreen")
+        ? "Exit Full"
+        : "Fullscreen";
+      drawMain3D();
+    });
+
+    // Reset tap ROI to full-frame CV auto-scan
+    const resetAutoScan = () => {
+      state.ar.tracker.clearAnchor();
+      if (state.ar.mode === "photo") state.ar.photoDirty = true;
+      drawMain3D();
+    };
+    $("btn-cv-autoscan").addEventListener("click", resetAutoScan);
+    $("btn-ar-autoscan-pane").addEventListener("click", resetAutoScan);
+
+    // Swing Video AR backdrop with live CV
+    $("bg-video-input").addEventListener("change", (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      startARVideoFile(file);
+      e.target.value = "";
+    });
+
+    // Range Photo AR backdrop with CV ball detection
     $("bg-image-input").addEventListener("change", (e) => {
       const file = e.target.files?.[0];
       if (!file) return;
+      stopARSource();
       const url = URL.createObjectURL(file);
       const img = new Image();
       img.onload = () => {
         state.bgImage = img;
-        $("btn-clear-bg").classList.remove("hidden");
+        state.ar.mode = "photo";
+        state.ar.photoDirty = true;
+        state.ar.tracker.clearAnchor();
+        updateARChrome();
         updateUI();
       };
       img.src = url;
       e.target.value = "";
     });
 
-    $("btn-clear-bg").addEventListener("click", () => {
-      state.bgImage = null;
-      $("btn-clear-bg").classList.add("hidden");
-      updateUI();
-    });
+    $("btn-clear-bg").addEventListener("click", stopARSource);
 
     // Playback controls
     $("btn-play").addEventListener("click", togglePlayback);
@@ -1580,10 +2163,75 @@
       $(id).addEventListener("change", envChanged);
     }
 
+    // CV & AR Calibration Controls
+    $("ar-ball-color").addEventListener("change", (e) => {
+      state.ar.tracker.ballColor = e.target.value;
+      if (state.ar.mode === "photo") state.ar.photoDirty = true;
+      drawMain3D();
+    });
+    $("cv-luma").addEventListener("input", (e) => {
+      state.ar.tracker.minLuma = Number(e.target.value);
+      $("v-cv-luma").textContent = e.target.value;
+      if (state.ar.mode === "photo") state.ar.photoDirty = true;
+      drawMain3D();
+    });
+    $("cv-require-green").addEventListener("change", (e) => {
+      state.ar.tracker.requireGreen = e.target.checked;
+      state.ar.tracker.clearAnchor();
+      if (state.ar.mode === "photo") state.ar.photoDirty = true;
+      drawMain3D();
+    });
+    $("cv-green-strict").addEventListener("input", (e) => {
+      state.ar.tracker.greenStrictness = Number(e.target.value) / 100;
+      $("v-cv-green-strict").textContent = `${e.target.value}%`;
+      if (state.ar.mode === "photo") state.ar.photoDirty = true;
+      drawMain3D();
+    });
+    const setGreenOverlay = (enabled) => {
+      state.ar.tracker.showGreenOverlay = enabled;
+      $("cv-show-green").checked = enabled;
+      $("btn-cv-green-mask").style.borderColor = enabled ? "var(--accent)" : "";
+      $("btn-cv-green-mask").style.color = enabled ? "var(--accent)" : "";
+      if (state.ar.mode === "photo") state.ar.photoDirty = true;
+      drawMain3D();
+    };
+    $("cv-show-green").addEventListener("change", (e) => setGreenOverlay(e.target.checked));
+    $("btn-cv-green-mask").addEventListener("click", () =>
+      setGreenOverlay(!state.ar.tracker.showGreenOverlay)
+    );
+    $("ar-depth-mode").addEventListener("change", (e) => {
+      state.ar.depthMode = e.target.value;
+      drawMain3D();
+    });
+    $("ar-manual-depth").addEventListener("input", (e) => {
+      state.ar.manualDepthM = Number(e.target.value);
+      $("v-ar-manual-depth").textContent = `${state.ar.manualDepthM.toFixed(1)} m`;
+      drawMain3D();
+    });
+    $("ar-yaw").addEventListener("input", (e) => {
+      state.ar.yawDeg = Number(e.target.value);
+      $("v-ar-yaw").textContent = `${state.ar.yawDeg.toFixed(1)}°`;
+      drawMain3D();
+    });
+    $("ar-pitch").addEventListener("input", (e) => {
+      state.ar.pitchDeg = Number(e.target.value);
+      $("v-ar-pitch").textContent = `${state.ar.pitchDeg.toFixed(1)}°`;
+      drawMain3D();
+    });
+    $("ar-roll").addEventListener("input", (e) => {
+      state.ar.rollDeg = Number(e.target.value);
+      $("v-ar-roll").textContent = `${state.ar.rollDeg.toFixed(1)}°`;
+      drawMain3D();
+    });
+    $("ar-show-guides").addEventListener("change", (e) => {
+      state.ar.showGuides = e.target.checked;
+      drawMain3D();
+    });
+
     // Camera / AR alignment sliders
     $("c-height").addEventListener("input", (e) => {
       state.camera.height = Number(e.target.value);
-      $("v-cam-height").textContent = `${state.camera.height.toFixed(1)} m`;
+      $("v-cam-height").textContent = `${state.camera.height.toFixed(2)} m`;
       drawMain3D();
     });
     $("c-fov").addEventListener("input", (e) => {
@@ -1597,34 +2245,79 @@
       drawMain3D();
     });
 
-    // Canvas mouse orbit + wheel zoom
+    // Canvas pointer orbit (3D mode) OR tap-to-CV-lock + drag-to-align (AR mode)
     let dragging = false;
+    let movedDist = 0;
+    let startX = 0;
+    let startY = 0;
     let lastX = 0;
     let lastY = 0;
-    tracerCanvas.addEventListener("mousedown", (e) => {
+
+    tracerCanvas.addEventListener("pointerdown", (e) => {
       dragging = true;
-      lastX = e.clientX;
-      lastY = e.clientY;
+      movedDist = 0;
+      startX = lastX = e.clientX;
+      startY = lastY = e.clientY;
+      tracerCanvas.setPointerCapture?.(e.pointerId);
     });
-    window.addEventListener("mousemove", (e) => {
+    tracerCanvas.addEventListener("pointermove", (e) => {
       if (!dragging) return;
       const dx = e.clientX - lastX;
       const dy = e.clientY - lastY;
       lastX = e.clientX;
       lastY = e.clientY;
-      state.camera.yaw = Math.max(-1.3, Math.min(1.3, state.camera.yaw + dx * 0.005));
-      state.camera.pitch = Math.max(-0.5, Math.min(0.6, state.camera.pitch + dy * 0.004));
-      drawMain3D();
+      movedDist += Math.hypot(dx, dy);
+
+      if (isARActive()) {
+        if (movedDist > 5) {
+          state.ar.yawDeg = Math.max(-45, Math.min(45, state.ar.yawDeg - dx * 0.14));
+          state.ar.pitchDeg = Math.max(-15, Math.min(35, state.ar.pitchDeg + dy * 0.12));
+          $("ar-yaw").value = String(state.ar.yawDeg);
+          $("v-ar-yaw").textContent = `${state.ar.yawDeg.toFixed(1)}°`;
+          $("ar-pitch").value = String(state.ar.pitchDeg);
+          $("v-ar-pitch").textContent = `${state.ar.pitchDeg.toFixed(1)}°`;
+          drawMain3D();
+        }
+      } else {
+        state.camera.yaw = Math.max(-1.3, Math.min(1.3, state.camera.yaw + dx * 0.005));
+        state.camera.pitch = Math.max(-0.5, Math.min(0.6, state.camera.pitch + dy * 0.004));
+        drawMain3D();
+      }
     });
-    window.addEventListener("mouseup", () => {
+    tracerCanvas.addEventListener("pointerup", (e) => {
+      if (!dragging) return;
       dragging = false;
+      // Short click/tap in AR mode sets CV focus ROI & anchor right onto the golf ball!
+      if (isARActive() && movedDist < 7) {
+        const rect = tracerCanvas.getBoundingClientRect();
+        const uNorm = (e.clientX - rect.left) / Math.max(1, rect.width);
+        const vNorm = (e.clientY - rect.top) / Math.max(1, rect.height);
+        state.ar.tracker.setTapTarget(uNorm, vNorm);
+        if (state.ar.mode === "photo") {
+          state.ar.photoDirty = true;
+          state.ar.previewAnchor = null;
+        }
+        drawMain3D();
+      }
+    });
+    tracerCanvas.addEventListener("pointercancel", () => {
+      dragging = false;
+    });
+    tracerCanvas.addEventListener("dblclick", () => {
+      if (isARActive()) resetAutoScan();
     });
     tracerCanvas.addEventListener(
       "wheel",
       (e) => {
         e.preventDefault();
-        const factor = e.deltaY > 0 ? 0.92 : 1.08;
-        state.camera.zoom = Math.max(0.45, Math.min(2.6, state.camera.zoom * factor));
+        if (isARActive()) {
+          state.camera.fov = Math.max(30, Math.min(85, state.camera.fov + (e.deltaY > 0 ? 1 : -1)));
+          $("c-fov").value = String(state.camera.fov);
+          $("v-cam-fov").textContent = `${state.camera.fov}°`;
+        } else {
+          const factor = e.deltaY > 0 ? 0.92 : 1.08;
+          state.camera.zoom = Math.max(0.45, Math.min(2.6, state.camera.zoom * factor));
+        }
         drawMain3D();
       },
       { passive: false }

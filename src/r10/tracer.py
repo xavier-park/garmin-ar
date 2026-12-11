@@ -6,6 +6,7 @@ import asyncio
 import json
 import mimetypes
 import queue
+import ssl
 import sys
 import tempfile
 import threading
@@ -16,7 +17,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from . import ble
+from . import ar, ble
 from . import protocol as p
 from .capture import default_path, replay
 from .flight import MPH_PER_MPS, YARDS_PER_METER, Environment, simulate_shot
@@ -535,6 +536,32 @@ class CaptureWatcher:
                 continue
 
 
+def discover_known_devices(base_dir: Path | None = None) -> list[dict[str, Any]]:
+    """Inspect captures/*.jsonl start records to surface previously connected R10 devices."""
+    root = (base_dir or Path.cwd()) / "captures"
+    if not root.is_dir():
+        return []
+    seen: dict[str, dict[str, Any]] = {}
+    for file_path in sorted(root.glob("*.jsonl"), reverse=True):
+        try:
+            with file_path.open("r", encoding="utf-8") as fh:
+                first_line = fh.readline()
+            row = json.loads(first_line)
+        except (OSError, json.JSONDecodeError):
+            continue
+        if isinstance(row, dict) and row.get("kind") == "start" and row.get("address"):
+            addr = str(row["address"])
+            if addr not in seen:
+                seen[addr] = {
+                    "address": addr,
+                    "name": str(row.get("name") or "Approach R10"),
+                    "rssi": None,
+                    "is_r10": True,
+                    "saved": True,
+                }
+    return list(seen.values())
+
+
 class LiveBleRunner:
     """Run ble.connect(--shots) in a background thread and stream events into LiveBroker."""
 
@@ -556,13 +583,21 @@ class LiveBleRunner:
         self._task: asyncio.Task | None = None
         self._thread = threading.Thread(target=self._run, daemon=True)
 
+    @property
+    def is_running(self) -> bool:
+        return self._thread.is_alive()
+
     def start(self) -> None:
         self._thread.start()
 
     def stop(self) -> None:
-        if self._loop is not None and self._task is not None:
-            self._loop.call_soon_threadsafe(self._task.cancel)
-        self._thread.join(timeout=3.0)
+        if self._loop is not None and self._task is not None and not self._loop.is_closed():
+            try:
+                self._loop.call_soon_threadsafe(self._task.cancel)
+            except RuntimeError:
+                pass
+        if self._thread.is_alive():
+            self._thread.join(timeout=3.0)
 
     def _run(self) -> None:
         self._loop = asyncio.new_event_loop()
@@ -582,7 +617,7 @@ class LiveBleRunner:
                     on_event=on_event,
                 )
             except asyncio.CancelledError:
-                self.broker.set_status("disconnected", "Live BLE session stopped", mode="live")
+                self.broker.set_status("disconnected", "R10 disconnected", mode="live")
             except Exception as exc:
                 msg = str(exc) or type(exc).__name__
                 print(f"r10 live BLE error: {msg}", file=sys.stderr)
@@ -595,6 +630,119 @@ class LiveBleRunner:
             self._loop.close()
 
 
+class BleController:
+    """Manage on-demand BLE scanning, connecting, and disconnecting from the web UI."""
+
+    def __init__(self, broker: LiveBroker, *, base_dir: Path | None = None):
+        self.broker = broker
+        self.app: TracerApp | None = None
+        self._lock = threading.Lock()
+        self._runner: LiveBleRunner | None = None
+        self.active_address: str | None = None
+        self.active_output: str | None = None
+        self.known_devices: list[dict[str, Any]] = discover_known_devices(base_dir)
+
+    def attach_app(self, app: TracerApp) -> None:
+        self.app = app
+
+    @property
+    def is_active(self) -> bool:
+        with self._lock:
+            return self._runner is not None and self._runner.is_running
+
+    def state_dict(self) -> dict[str, Any]:
+        with self._lock:
+            running = self._runner is not None and self._runner.is_running
+            addr = self.active_address if running else None
+            out = self.active_output if running else None
+            devices = list(self.known_devices)
+        return {
+            "active": running,
+            "address": addr,
+            "output": out,
+            "status": dict(self.broker.status),
+            "devices": devices,
+        }
+
+    def scan(self, *, timeout: float = 5.0, show_all: bool = False) -> list[dict[str, Any]]:
+        found = asyncio.run(ble.discover_devices(seconds=timeout, show_all=show_all))
+        with self._lock:
+            by_addr = {d["address"]: d for d in self.known_devices}
+            for dev in found:
+                by_addr[dev["address"]] = {**by_addr.get(dev["address"], {}), **dev}
+            merged = list(by_addr.values())
+            merged.sort(
+                key=lambda d: (
+                    not d.get("is_r10", False),
+                    d.get("rssi") is None,
+                    -(d["rssi"] if d.get("rssi") is not None else -999),
+                )
+            )
+            self.known_devices = merged
+        return found
+
+    def connect(
+        self,
+        address: str | None = None,
+        *,
+        output: Path | None = None,
+        timeout: float = 8.0,
+    ) -> dict[str, Any]:
+        if self.app is None:
+            raise RuntimeError("TracerApp not attached to BleController")
+
+        target = (address or "").strip() or None
+        if target is None:
+            self.broker.set_status("scanning", "Scanning for Approach R10...", mode="live")
+            found = self.scan(timeout=4.5, show_all=False)
+            if found:
+                target = str(found[0]["address"])
+            else:
+                with self._lock:
+                    saved = [d for d in self.known_devices if d.get("is_r10")]
+                if saved:
+                    target = str(saved[0]["address"])
+                else:
+                    self.broker.set_status(
+                        "error",
+                        "No R10 found. Wake your R10 and close Garmin Golf.",
+                        mode="live",
+                    )
+                    raise ValueError(
+                        "No Approach R10 found nearby. Power on your R10 and close Garmin Golf."
+                    )
+
+        self.disconnect(quiet=True)
+
+        out_path = output or default_path()
+        self.broker.set_status("connecting", f"Connecting to {target[:8]}...", mode="live")
+        runner = LiveBleRunner(target, out_path, self.broker, self.app, timeout=timeout)
+        with self._lock:
+            self._runner = runner
+            self.active_address = target
+            self.active_output = str(out_path)
+            if not any(d["address"] == target for d in self.known_devices):
+                self.known_devices.insert(
+                    0,
+                    {"address": target, "name": "Approach R10", "rssi": None, "is_r10": True},
+                )
+        runner.start()
+        print(f"Live BLE session: {target} -> {out_path}")
+        return self.state_dict()
+
+    def disconnect(self, *, quiet: bool = False) -> dict[str, Any]:
+        with self._lock:
+            runner = self._runner
+            self._runner = None
+            self.active_address = None
+            self.active_output = None
+        if runner is not None:
+            runner.stop()
+        if not quiet:
+            self.broker.set_status("disconnected", "R10 disconnected", mode="offline")
+        return self.state_dict()
+
+
 class TracerApp:
     """In-process API and static asset router for the Shot Tracer web app."""
 
@@ -603,10 +751,13 @@ class TracerApp:
         shots: list[dict[str, Any]],
         env: Environment | None = None,
         broker: LiveBroker | None = None,
+        ble_controller: BleController | None = None,
     ):
         self._lock = threading.Lock()
         self.default_env = env or Environment()
         self.broker = broker or LiveBroker()
+        self.ble = ble_controller or BleController(self.broker)
+        self.ble.attach_app(self)
         self.initial_traced = [trace_record(rec, self.default_env) for rec in shots]
         self.preset_traced = [trace_record(rec, self.default_env) for rec in PRESET_SHOTS]
 
@@ -622,12 +773,20 @@ class TracerApp:
                 "shots": shots_copy,
                 "presets": self.preset_traced,
                 "live": dict(self.broker.status),
+                "ble": self.ble.state_dict(),
                 "constants": {
                     "yards_per_meter": YARDS_PER_METER,
                     "mph_per_mps": MPH_PER_MPS,
                 },
             }
             return HTTPStatus.OK, "application/json; charset=utf-8", json.dumps(payload).encode()
+
+        if path == "/api/ble/state":
+            return (
+                HTTPStatus.OK,
+                "application/json; charset=utf-8",
+                json.dumps(self.ble.state_dict()).encode(),
+            )
 
         if path == "/api/health":
             with self._lock:
@@ -672,7 +831,47 @@ class TracerApp:
             traced = [trace_record(rec, sim_env) for rec in parsed_shots]
             return HTTPStatus.OK, {"shots": traced}
 
+        if path == "/api/ble/scan":
+            timeout = float(body.get("timeout", 4.5))
+            show_all = bool(body.get("show_all", False))
+            try:
+                found = self.ble.scan(timeout=max(1.0, min(15.0, timeout)), show_all=show_all)
+            except Exception as exc:
+                return HTTPStatus.BAD_REQUEST, {"error": str(exc) or type(exc).__name__}
+            return HTTPStatus.OK, {"devices": found, "ble": self.ble.state_dict()}
+
+        if path == "/api/ble/connect":
+            address = body.get("address")
+            timeout = float(body.get("timeout", 8.0))
+            try:
+                ble_state = self.ble.connect(
+                    str(address) if address else None,
+                    timeout=max(2.0, min(20.0, timeout)),
+                )
+            except Exception as exc:
+                return HTTPStatus.BAD_REQUEST, {
+                    "error": str(exc) or type(exc).__name__,
+                    "ble": self.ble.state_dict(),
+                }
+            return HTTPStatus.OK, {"ok": True, "ble": ble_state}
+
+        if path == "/api/ble/disconnect":
+            ble_state = self.ble.disconnect()
+            return HTTPStatus.OK, {"ok": True, "ble": ble_state}
+
         return HTTPStatus.NOT_FOUND, {"error": "not found"}
+
+
+class QuietThreadingHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer that suppresses noisy client-disconnect socket tracebacks."""
+
+    allow_reuse_address = True
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        _, exc, _ = sys.exc_info()
+        if isinstance(exc, (BrokenPipeError, ConnectionResetError, ssl.SSLError, TimeoutError)):
+            return
+        super().handle_error(request, client_address)
 
 
 def create_server(
@@ -683,6 +882,8 @@ def create_server(
     env: Environment | None = None,
     app: TracerApp | None = None,
     stop_event: threading.Event | None = None,
+    ssl_cert: Path | None = None,
+    ssl_key: Path | None = None,
 ) -> ThreadingHTTPServer:
     """Create a ThreadingHTTPServer serving the interactive Shot Tracer web app."""
     tracer_app = app or TracerApp(shots, env=env)
@@ -760,7 +961,12 @@ def create_server(
             status, payload = tracer_app.handle_post(urlparse(self.path).path, body)
             self._send_json(payload, status)
 
-    return ThreadingHTTPServer((host, port), TracerHandler)
+    server = QuietThreadingHTTPServer((host, port), TracerHandler)
+    if ssl_cert is not None and ssl_key is not None:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(certfile=str(ssl_cert), keyfile=str(ssl_key))
+        server.socket = ctx.wrap_socket(server.socket, server_side=True)
+    return server
 
 
 def serve_tracer(
@@ -773,8 +979,11 @@ def serve_tracer(
     live_address: str | None = None,
     live_output: Path | None = None,
     ble_timeout: float = 8.0,
+    https: bool = False,
+    ssl_cert: Path | None = None,
+    ssl_key: Path | None = None,
 ) -> None:
-    """Start the Shot Tracer HTTP server (optionally with --watch or --live BLE streaming)."""
+    """Start the Shot Tracer HTTP(S) server (optionally with --watch or --live BLE streaming)."""
     if live_address:
         broker = LiveBroker(mode="live", detail=f"Connecting to {live_address}...")
     elif watch:
@@ -782,14 +991,28 @@ def serve_tracer(
     else:
         broker = LiveBroker(mode="offline", detail="Offline replay mode")
 
+    lan_ip = ar.get_lan_ip()
+    if https and (ssl_cert is None or ssl_key is None):
+        cert_dir = Path.home() / ".cache" / "r10-lab" / "tls"
+        ssl_cert, ssl_key = ar.ensure_self_signed_cert(cert_dir, lan_ip=lan_ip)
+
     app = TracerApp(shots, broker=broker)
     stop_event = threading.Event()
-    server = create_server(shots, host=host, port=port, app=app, stop_event=stop_event)
+    server = create_server(
+        shots,
+        host=host,
+        port=port,
+        app=app,
+        stop_event=stop_event,
+        ssl_cert=ssl_cert,
+        ssl_key=ssl_key,
+    )
     actual_host, actual_port = server.server_address
-    url = f"http://{actual_host}:{actual_port}"
+    scheme = "https" if (ssl_cert is not None and ssl_key is not None) else "http"
+    local_host = "127.0.0.1" if actual_host in ("0.0.0.0", "") else actual_host
+    url = f"{scheme}://{local_host}:{actual_port}"
 
     watcher: CaptureWatcher | None = None
-    ble_runner: LiveBleRunner | None = None
 
     if watch is not None:
         watcher = CaptureWatcher(watch, broker, app)
@@ -797,12 +1020,15 @@ def serve_tracer(
         print(f"Watching live capture: {watch}")
 
     if live_address is not None:
-        out_path = live_output or default_path()
-        ble_runner = LiveBleRunner(live_address, out_path, broker, app, timeout=ble_timeout)
-        ble_runner.start()
-        print(f"Live BLE session: {live_address} -> {out_path}")
+        app.ble.connect(live_address, output=live_output, timeout=ble_timeout)
 
     print(f"R10 Shot Tracer running at {url} ({len(shots)} local shot(s) loaded)")
+    if actual_host in ("0.0.0.0", "") and lan_ip:
+        print(f"Phone / LAN AR URL: {scheme}://{lan_ip}:{actual_port}")
+        if scheme == "https":
+            print(
+                "  (Accept the local self-signed certificate warning once on your phone to enable camera access.)"
+            )
     print("Press Ctrl-C to stop.")
     if open_browser:
         threading.Timer(0.3, lambda: webbrowser.open(url)).start()
@@ -812,6 +1038,5 @@ def serve_tracer(
         stop_event.set()
         if watcher is not None:
             watcher.stop()
-        if ble_runner is not None:
-            ble_runner.stop()
+        app.ble.disconnect(quiet=True)
         server.server_close()

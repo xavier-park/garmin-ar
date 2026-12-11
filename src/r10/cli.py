@@ -93,6 +93,18 @@ def main(argv=None):
         default=8,
         help="BLE discovery timeout seconds for --live (default 8)",
     )
+    trace.add_argument(
+        "--https",
+        action="store_true",
+        help="serve over HTTPS with a local self-signed cert (needed for phone camera over Wi-Fi)",
+    )
+    trace.add_argument(
+        "--ar",
+        action="store_true",
+        help="shorthand for --https --host 0.0.0.0 to open the CV AR camera tracer on your phone",
+    )
+    trace.add_argument("--cert", type=Path, help="custom TLS certificate PEM path")
+    trace.add_argument("--key", type=Path, help="custom TLS private key PEM path")
     trace_mode = trace.add_mutually_exclusive_group()
     trace_mode.add_argument(
         "--summary", action="store_true", help="print a flight metrics table and exit"
@@ -116,15 +128,20 @@ def main(argv=None):
             elif args.json:
                 print(json.dumps([trace_record(s) for s in shots], indent=2))
             else:
+                host = "0.0.0.0" if args.ar and args.host == "127.0.0.1" else args.host
+                use_https = bool(args.https or args.ar or (args.cert and args.key))
                 serve_tracer(
                     shots,
-                    host=args.host,
+                    host=host,
                     port=args.port,
                     open_browser=args.open,
                     watch=args.watch,
                     live_address=args.live,
                     live_output=args.output,
                     ble_timeout=args.timeout,
+                    https=use_https,
+                    ssl_cert=args.cert,
+                    ssl_key=args.key,
                 )
         elif args.command == "scan":
             asyncio.run(ble.scan(args.timeout, args.all))

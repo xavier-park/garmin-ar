@@ -14,20 +14,33 @@ from .capture import Recorder
 from .session import Decoder, ShotSession
 
 
-async def scan(seconds: float, show_all: bool):
+async def discover_devices(seconds: float = 5.0, show_all: bool = False) -> list[dict]:
+    """Discover nearby Approach R10 candidates (or all BLE devices when show_all=True)."""
     devices = await BleakScanner.discover(timeout=seconds, return_adv=True)
-    found = 0
+    results: list[dict] = []
     for device, adv in devices.values():
         name = adv.local_name or device.name or ""
         product = adv.manufacturer_data.get(135, b"")[:2]
-        if (
-            show_all
-            or "r10" in name.lower()
-            or name.lower().startswith("approach")
-            or product == b"\x26\x0e"
-        ):
-            print(f"{device.address}  {adv.rssi:4} dBm  {name or '(unnamed)'}")
-            found += 1
+        is_r10 = (
+            "r10" in name.lower() or name.lower().startswith("approach") or product == b"\x26\x0e"
+        )
+        if show_all or is_r10:
+            results.append(
+                {
+                    "address": device.address,
+                    "name": name or "(unnamed)",
+                    "rssi": adv.rssi,
+                    "is_r10": is_r10,
+                }
+            )
+    results.sort(key=lambda d: (not d["is_r10"], -(d["rssi"] if d["rssi"] is not None else -999)))
+    return results
+
+
+async def scan(seconds: float, show_all: bool):
+    found = await discover_devices(seconds=seconds, show_all=show_all)
+    for dev in found:
+        print(f"{dev['address']}  {dev['rssi']:4} dBm  {dev['name']}")
     if not found:
         print("No matching devices found. Check Bluetooth and try r10 scan --all.", file=sys.stderr)
 

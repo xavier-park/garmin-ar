@@ -22,6 +22,30 @@
       </div>
 
       <div class="topbar-controls">
+        <div class="ble-menu-wrap">
+          <button id="btn-ble-toggle" class="btn-pill btn-ble" title="Scan and connect to Garmin Approach R10">
+            <span class="ble-btn-dot"></span>
+            <span id="ble-btn-label">Connect R10</span>
+          </button>
+
+          <div id="ble-popover" class="ble-popover hidden" role="dialog" aria-label="Garmin R10 Bluetooth">
+            <div class="ble-pop-header">
+              <strong>Garmin Approach R10</strong>
+              <span id="ble-pop-state" class="badge">Disconnected</span>
+            </div>
+            <div id="ble-pop-detail" class="ble-pop-detail">
+              Click Auto-Connect to find and pair with your R10 over Bluetooth.
+            </div>
+            <div class="ble-pop-actions">
+              <button id="btn-ble-autoconnect" class="btn-pill btn-accent">Auto-Connect R10</button>
+              <button id="btn-ble-scan" class="btn-pill">Scan Nearby</button>
+              <button id="btn-ble-disconnect" class="btn-pill btn-danger hidden">Disconnect</button>
+            </div>
+            <div class="ble-pop-sub">Detected &amp; Saved Devices</div>
+            <div id="ble-device-list" class="ble-device-list"></div>
+          </div>
+        </div>
+
         <div class="segmented" id="camera-presets" role="group" aria-label="Camera Presets">
           <button data-cam="tee" class="active">Broadcast Tee</button>
           <button data-cam="follow">Follow</button>
@@ -37,6 +61,15 @@
         <button id="btn-compare" class="btn-pill" title="Overlay all checked shots">
           Overlay All
         </button>
+
+        <button id="btn-ar-camera" class="btn-pill btn-ar" title="Start live phone/webcam CV ball capture &amp; AR tracer">
+          AR Camera
+        </button>
+
+        <label class="btn-pill file-btn" title="Load a local swing video (.mp4/.mov) for CV ball capture &amp; AR overlay">
+          Swing Video
+          <input id="bg-video-input" type="file" accept="video/*" hidden />
+        </label>
 
         <label class="btn-pill file-btn" title="Overlay tracer on a local driving range photo">
           Range Photo
@@ -75,7 +108,22 @@
       <!-- Center Stage: 3D Tracer + Playback + Synced 2D Profiles -->
       <section class="stage-column">
         <div class="canvas-card" id="main-canvas-card">
+          <video id="ar-video" playsinline muted autoplay hidden></video>
           <canvas id="tracer-canvas"></canvas>
+
+          <!-- CV Ball Tracker Status Overlay (shown in AR Camera / Video / Photo mode) -->
+          <div class="cv-hud hidden" id="cv-hud">
+            <span class="cv-dot" id="cv-dot"></span>
+            <span id="cv-status-text">CV: Searching for golf ball…</span>
+          </div>
+
+          <div class="ar-canvas-actions hidden" id="ar-canvas-actions">
+            <button id="btn-cv-green-mask" class="btn-overlay" title="Toggle green turf detection highlight">Green Mask</button>
+            <button id="btn-cv-autoscan" class="btn-overlay" title="Reset tap ROI to full-frame auto ball detection">Auto-Scan</button>
+            <button id="btn-ar-switch-cam" class="btn-overlay hidden" title="Switch camera lens / device">Switch Cam</button>
+            <button id="btn-ar-fullscreen" class="btn-overlay" title="Toggle fullscreen AR view">Fullscreen</button>
+            <button id="btn-clear-bg" class="btn-overlay btn-overlay-danger">Stop AR</button>
+          </div>
 
           <!-- Broadcast TV-style Corner HUD Bug -->
           <div class="tv-bug" id="tv-bug">
@@ -106,8 +154,6 @@
           <div class="canvas-hint" id="canvas-hint">
             Drag to orbit · Scroll to zoom · Space to play/pause
           </div>
-
-          <button id="btn-clear-bg" class="btn-clear-bg hidden">Clear Photo</button>
         </div>
 
         <!-- Playback Controls -->
@@ -274,6 +320,135 @@
 
         <!-- Tab 3: Environment, Sign Calibration & AR Camera -->
         <div class="tab-pane" id="tab-env">
+          <div class="section-heading">CV Golf Ball Capture &amp; AR</div>
+          <p class="pane-desc">
+            Start your phone or Mac camera (or load a swing video/photo). Tap the golf ball to focus CV lock, then drag to align the target line &amp; horizon.
+          </p>
+
+          <div class="ar-btn-row">
+            <button id="btn-ar-start-pane" class="btn-pill btn-ar">Start Camera</button>
+            <button id="btn-ar-autoscan-pane" class="btn-pill">Auto-Scan Ball</button>
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-row">
+              <label for="ar-camera-select">Camera Device</label>
+            </div>
+            <select id="ar-camera-select" class="select-input">
+              <option value="">Default (Rear / Back Camera)</option>
+            </select>
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-row">
+              <label for="ar-ball-color">Ball Color</label>
+              <span id="v-cv-fps">—</span>
+            </div>
+            <select id="ar-ball-color" class="select-input">
+              <option value="white">White Golf Ball</option>
+              <option value="yellow">Yellow / Hi-Vis Ball</option>
+            </select>
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-row">
+              <label for="cv-luma">CV Brightness Threshold</label>
+              <span id="v-cv-luma">175</span>
+            </div>
+            <input id="cv-luma" type="range" min="110" max="235" step="5" value="175" />
+          </div>
+
+          <label class="check-row">
+            <input id="cv-require-green" type="checkbox" checked />
+            <span>Require Green Turf / Hitting Mat</span>
+          </label>
+
+          <div class="slider-group">
+            <div class="slider-row">
+              <label for="cv-green-strict">Green Strictness</label>
+              <span id="v-cv-green-strict">50%</span>
+            </div>
+            <input id="cv-green-strict" type="range" min="0" max="100" step="5" value="50" />
+          </div>
+
+          <label class="check-row">
+            <input id="cv-show-green" type="checkbox" />
+            <span>Highlight Detected Green Zone</span>
+          </label>
+
+          <div class="slider-group">
+            <div class="slider-row">
+              <label for="ar-depth-mode">Ball Distance Mode</label>
+              <span id="v-ar-depth">—</span>
+            </div>
+            <select id="ar-depth-mode" class="select-input">
+              <option value="height">From Tripod Height (Recommended)</option>
+              <option value="ball_size">Auto from CV Ball Pixel Size</option>
+              <option value="manual">Manual Camera-to-Ball Distance</option>
+            </select>
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-row">
+              <label for="ar-manual-depth">Manual Distance to Ball</label>
+              <span id="v-ar-manual-depth">3.0 m</span>
+            </div>
+            <input id="ar-manual-depth" type="range" min="1.0" max="8.0" step="0.1" value="3.0" />
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-row">
+              <label for="c-height">Camera / Tripod Height</label>
+              <span id="v-cam-height">1.3 m</span>
+            </div>
+            <input id="c-height" type="range" min="0.4" max="3.5" step="0.05" value="1.3" />
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-row">
+              <label for="ar-yaw">Target Line Yaw</label>
+              <span id="v-ar-yaw">0.0°</span>
+            </div>
+            <input id="ar-yaw" type="range" min="-45" max="45" step="0.5" value="0" />
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-row">
+              <label for="ar-pitch">Horizon Pitch Down</label>
+              <span id="v-ar-pitch">8.0°</span>
+            </div>
+            <input id="ar-pitch" type="range" min="-15" max="35" step="0.5" value="8" />
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-row">
+              <label for="ar-roll">Camera Roll</label>
+              <span id="v-ar-roll">0.0°</span>
+            </div>
+            <input id="ar-roll" type="range" min="-15" max="15" step="0.5" value="0" />
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-row">
+              <label for="c-fov">Camera Vertical FOV</label>
+              <span id="v-cam-fov">54°</span>
+            </div>
+            <input id="c-fov" type="range" min="30" max="85" step="1" value="54" />
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-row">
+              <label for="c-bg-opacity">Camera / Photo Opacity</label>
+              <span id="v-bg-opacity">100%</span>
+            </div>
+            <input id="c-bg-opacity" type="range" min="25" max="100" step="5" value="100" />
+          </div>
+
+          <label class="check-row">
+            <input id="ar-show-guides" type="checkbox" checked />
+            <span>Show AR Horizon &amp; Target Guides</span>
+          </label>
+
           <div class="section-heading">Atmosphere &amp; Wind</div>
 
           <div class="slider-group">
@@ -320,36 +495,12 @@
             <input id="cal-flip-axis" type="checkbox" />
             <span>Flip Spin Axis (±)</span>
           </label>
-
-          <div class="section-heading">Camera / AR Alignment</div>
-          <div class="slider-group">
-            <div class="slider-row">
-              <label for="c-height">Camera Height</label>
-              <span id="v-cam-height">1.6 m</span>
-            </div>
-            <input id="c-height" type="range" min="0.5" max="12" step="0.1" value="1.6" />
-          </div>
-
-          <div class="slider-group">
-            <div class="slider-row">
-              <label for="c-fov">Camera FOV</label>
-              <span id="v-cam-fov">54°</span>
-            </div>
-            <input id="c-fov" type="range" min="30" max="85" step="1" value="54" />
-          </div>
-
-          <div class="slider-group">
-            <div class="slider-row">
-              <label for="c-bg-opacity">Range Photo Opacity</label>
-              <span id="v-bg-opacity">85%</span>
-            </div>
-            <input id="c-bg-opacity" type="range" min="15" max="100" step="5" value="85" />
-          </div>
         </div>
       </aside>
     </main>
   </div>
 
+  <script src="/cv.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

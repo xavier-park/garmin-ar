@@ -83,6 +83,7 @@ r10 trace                                   # auto-loads captures/ and examples/
 r10 trace captures/first.jsonl --open       # open directly in your browser
 r10 trace --watch captures/                 # tail active capture file and auto-play live shots
 r10 trace --live "$R10" --open              # connect to R10 over BLE, record, and stream live
+r10 trace --ar --live "$R10"                # HTTPS + LAN mode for phone camera CV ball lock & AR tracer
 r10 trace captures/first.jsonl --summary    # print carry/apex/offline table
 r10 trace captures/first.jsonl --json       # export full trajectory JSON
 ```
@@ -90,8 +91,9 @@ r10 trace captures/first.jsonl --json       # export full trajectory JSON
 The web UI includes a 3D perspective driving-range canvas (Broadcast Tee, Follow,
 Side, and Top-Down cameras), synced 2D side-elevation and dispersion charts,
 club face/path and swing tempo visuals, live what-if launch sliders, multi-shot
-overlay comparison, and an optional local driving-range photo backdrop for AR
-camera alignment.
+overlay comparison, and **CV Golf Ball Capture & AR Tracer Overlay** (live phone
+or Mac camera, recorded swing video, or driving-range photo) that locks onto the
+golf ball and anchors the 3D shot tracer directly onto it.
 
 ## Reading a capture
 

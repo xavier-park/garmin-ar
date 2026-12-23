@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import mimetypes
 import queue
 import ssl
@@ -21,6 +22,7 @@ from . import ar, ble
 from . import protocol as p
 from .capture import default_path, replay
 from .flight import MPH_PER_MPS, YARDS_PER_METER, Environment, simulate_shot
+from .ladder import LadderManager
 from .session import Decoder
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
@@ -422,6 +424,10 @@ class LiveBroker:
         if app is not None:
             app.prepend_shot(traced)
         self.publish("shot", traced)
+        if app is not None and app.game.is_active:
+            game_state = app.game.record_traced_shot(traced)
+            if game_state is not None:
+                self.publish("game", game_state)
         return traced
 
 
@@ -752,12 +758,14 @@ class TracerApp:
         env: Environment | None = None,
         broker: LiveBroker | None = None,
         ble_controller: BleController | None = None,
+        game_manager: LadderManager | None = None,
     ):
         self._lock = threading.Lock()
         self.default_env = env or Environment()
         self.broker = broker or LiveBroker()
         self.ble = ble_controller or BleController(self.broker)
         self.ble.attach_app(self)
+        self.game = game_manager or LadderManager()
         self.initial_traced = [trace_record(rec, self.default_env) for rec in shots]
         self.preset_traced = [trace_record(rec, self.default_env) for rec in PRESET_SHOTS]
 
@@ -774,6 +782,7 @@ class TracerApp:
                 "presets": self.preset_traced,
                 "live": dict(self.broker.status),
                 "ble": self.ble.state_dict(),
+                "game": self.game.state_dict(),
                 "constants": {
                     "yards_per_meter": YARDS_PER_METER,
                     "mph_per_mps": MPH_PER_MPS,
@@ -788,10 +797,23 @@ class TracerApp:
                 json.dumps(self.ble.state_dict()).encode(),
             )
 
+        if path == "/api/game/state":
+            return (
+                HTTPStatus.OK,
+                "application/json; charset=utf-8",
+                json.dumps(self.game.state_dict()).encode(),
+            )
+
         if path == "/api/health":
             with self._lock:
                 count = len(self.initial_traced)
-            payload = {"ok": True, "shot_count": count, "live": dict(self.broker.status)}
+            payload = {
+                "ok": True,
+                "shot_count": count,
+                "live": dict(self.broker.status),
+                "game_active": self.game.is_active,
+                "game_shots": self.game.shot_count,
+            }
             return HTTPStatus.OK, "application/json; charset=utf-8", json.dumps(payload).encode()
 
         if path in ("/", "/index.html"):
@@ -859,6 +881,66 @@ class TracerApp:
             ble_state = self.ble.disconnect()
             return HTTPStatus.OK, {"ok": True, "ble": ble_state}
 
+        if path == "/api/game/start":
+            try:
+                state = self.game.start(body)
+            except (TypeError, ValueError) as exc:
+                return HTTPStatus.BAD_REQUEST, {"error": str(exc)}
+            self.broker.publish("game", state)
+            return HTTPStatus.OK, state
+
+        if path == "/api/game/shot":
+            flight = body.get("flight")
+            metrics = flight.get("metrics") if isinstance(flight, dict) else None
+            source = metrics if isinstance(metrics, dict) else body
+            if "carry_yd" not in source:
+                return (
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "expected carry_yd or flight.metrics.carry_yd"},
+                )
+            try:
+                carry_yd = float(source["carry_yd"])
+                total_yd = float(source.get("total_yd", carry_yd))
+                offline_yd = float(source.get("offline_yd", 0.0))
+            except (TypeError, ValueError) as exc:
+                return HTTPStatus.BAD_REQUEST, {"error": f"invalid shot metrics: {exc}"}
+            if not all(math.isfinite(v) for v in (carry_yd, total_yd, offline_yd)):
+                return HTTPStatus.BAD_REQUEST, {"error": "shot metrics must be finite numbers"}
+
+            shot_obj = body.get("shot") if isinstance(body.get("shot"), dict) else {}
+            shot_id = body.get("shot_id")
+            if shot_id is None:
+                shot_id = body.get("id")
+            if shot_id is None:
+                shot_id = shot_obj.get("shot_id")
+            label = str(
+                body.get("label") or (f"Shot #{shot_id}" if shot_id is not None else "Manual Shot")
+            )
+            state = self.game.record_shot(
+                shot_id=shot_id,
+                label=label,
+                carry_yd=carry_yd,
+                total_yd=total_yd,
+                offline_yd=offline_yd,
+            )
+            if state is None:
+                return (
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "no active ladder game", "game": self.game.state_dict()},
+                )
+            self.broker.publish("game", state)
+            return HTTPStatus.OK, state
+
+        if path == "/api/game/skip":
+            state = self.game.skip_rung()
+            self.broker.publish("game", state)
+            return HTTPStatus.OK, state
+
+        if path == "/api/game/end":
+            state = self.game.end()
+            self.broker.publish("game", state)
+            return HTTPStatus.OK, state
+
         return HTTPStatus.NOT_FOUND, {"error": "not found"}
 
 
@@ -917,9 +999,11 @@ def create_server(
 
             q = tracer_app.broker.subscribe()
             try:
-                # Immediately push current status
+                # Immediately push current status and game state
                 init_msg = f"event: status\ndata: {json.dumps(tracer_app.broker.status)}\n\n"
                 self.wfile.write(init_msg.encode("utf-8"))
+                game_msg = f"event: game\ndata: {json.dumps(tracer_app.game.state_dict())}\n\n"
+                self.wfile.write(game_msg.encode("utf-8"))
                 self.wfile.flush()
 
                 while not shutdown_flag.is_set():

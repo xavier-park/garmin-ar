@@ -91,7 +91,9 @@ r10 trace captures/first.jsonl --json       # export full trajectory JSON
 The web UI includes a 3D perspective driving-range canvas (Broadcast Tee, Follow,
 Side, and Top-Down cameras), synced 2D side-elevation and dispersion charts,
 club face/path and swing tempo visuals, live what-if launch sliders, multi-shot
-overlay comparison, and **CV Golf Ball Capture & AR Tracer Overlay** (live phone
+overlay comparison, a **Randomized Pitching/Chipping Ladder Game Mode** (20–60 yd
+randomized rungs, live R10 auto-scoring, 3D/AR target green & pin flag, and
+session history), and **CV Golf Ball Capture & AR Tracer Overlay** (live phone
 or Mac camera, recorded swing video, or driving-range photo) that locks onto the
 golf ball and anchors the 3D shot tracer directly onto it.
 

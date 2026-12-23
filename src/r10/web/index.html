@@ -62,6 +62,11 @@
           Overlay All
         </button>
 
+        <button id="btn-gamemode" class="btn-pill btn-game" title="Randomized 20–60 yd Pitching &amp; Chipping Ladder Game">
+          <span class="game-btn-dot"></span>
+          <span id="game-btn-label">Ladder Game</span>
+        </button>
+
         <button id="btn-ar-camera" class="btn-pill btn-ar" title="Start live phone/webcam CV ball capture &amp; AR tracer">
           AR Camera
         </button>
@@ -123,6 +128,52 @@
             <button id="btn-ar-switch-cam" class="btn-overlay hidden" title="Switch camera lens / device">Switch Cam</button>
             <button id="btn-ar-fullscreen" class="btn-overlay" title="Toggle fullscreen AR view">Fullscreen</button>
             <button id="btn-clear-bg" class="btn-overlay btn-overlay-danger">Stop AR</button>
+          </div>
+
+          <!-- Broadcast Wedge Ladder Target HUD -->
+          <div class="game-hud hidden" id="game-hud" aria-live="polite">
+            <div class="game-hud-col game-hud-left">
+              <span class="game-hud-rung" id="hud-rung">RUNG 1 / 9</span>
+              <span class="game-hud-window" id="hud-window">±3 yd window</span>
+            </div>
+            <div class="game-hud-center">
+              <span class="game-hud-label">TARGET</span>
+              <span class="game-hud-target" id="hud-target">42 yd</span>
+            </div>
+            <div class="game-hud-col game-hud-right">
+              <span class="game-hud-streak" id="hud-streak">0 STREAK</span>
+              <span class="game-hud-points" id="hud-points">0 pts</span>
+            </div>
+          </div>
+
+          <!-- Animated Shot Result Toast -->
+          <div class="game-toast hidden" id="game-toast" role="status" aria-live="polite">
+            <div class="game-toast-head">
+              <span class="game-toast-badge" id="game-toast-badge">✓ HIT!</span>
+              <span class="game-toast-pts" id="game-toast-pts">+91 pts</span>
+            </div>
+            <div class="game-toast-detail" id="game-toast-detail"></div>
+          </div>
+
+          <!-- Ladder Complete Celebration Overlay -->
+          <div class="game-complete-banner hidden" id="game-complete-banner" role="dialog" aria-label="Ladder Complete">
+            <div class="gc-eyebrow" id="gc-eyebrow">WEDGE LADDER COMPLETE</div>
+            <div class="gc-score-row">
+              <span class="gc-score" id="gc-points">0</span>
+              <span class="gc-score-unit">PTS</span>
+            </div>
+            <div class="gc-grid">
+              <div class="gc-stat"><span>Cleared</span><strong id="gc-cleared">0 / 9</strong></div>
+              <div class="gc-stat"><span>Hit Rate</span><strong id="gc-hit-rate">0%</strong></div>
+              <div class="gc-stat"><span>Avg Prox</span><strong id="gc-prox">—</strong></div>
+              <div class="gc-stat"><span>Bias</span><strong id="gc-bias">—</strong></div>
+              <div class="gc-stat"><span>Shots</span><strong id="gc-shots">0</strong></div>
+              <div class="gc-stat"><span>Best Streak</span><strong id="gc-streak">0</strong></div>
+            </div>
+            <div class="gc-actions">
+              <button id="btn-game-play-again" class="btn-pill btn-game-primary">Play Again (New Shuffle)</button>
+              <button id="btn-game-dismiss" class="btn-pill">Dismiss</button>
+            </div>
           </div>
 
           <!-- Broadcast TV-style Corner HUD Bug -->
@@ -199,6 +250,7 @@
       <aside class="panel sidebar-right">
         <div class="tabs" id="right-tabs">
           <button data-tab="telemetry" class="active">Telemetry</button>
+          <button data-tab="game" id="tab-btn-game">Game</button>
           <button data-tab="sandbox">Tweak</button>
           <button data-tab="env">Env / AR</button>
         </div>
@@ -267,7 +319,135 @@
           </div>
         </div>
 
-        <!-- Tab 2: Live What-If Sandbox -->
+        <!-- Tab 2: Wedge Pitching/Chipping Ladder Game -->
+        <div class="tab-pane" id="tab-game">
+          <div class="game-setup-card">
+            <div class="game-card-title">
+              <span>Pitching / Chipping Ladder</span>
+              <span id="game-status-badge" class="badge">Idle</span>
+            </div>
+
+            <div class="game-form-grid">
+              <div class="form-field">
+                <label for="g-min-yd">Min Yards</label>
+                <input id="g-min-yd" class="num-input" type="number" min="5" max="150" step="5" value="20" />
+              </div>
+              <div class="form-field">
+                <label for="g-max-yd">Max Yards</label>
+                <input id="g-max-yd" class="num-input" type="number" min="10" max="250" step="5" value="60" />
+              </div>
+              <div class="form-field">
+                <label for="g-rungs">Rungs</label>
+                <select id="g-rungs" class="select-input">
+                  <option value="5">5 Rungs</option>
+                  <option value="9" selected>9 Rungs</option>
+                  <option value="12">12 Rungs</option>
+                </select>
+              </div>
+              <div class="form-field">
+                <label for="g-tolerance">Tolerance</label>
+                <select id="g-tolerance" class="select-input">
+                  <option value="2">±2 yd (Tour)</option>
+                  <option value="3" selected>±3 yd (Standard)</option>
+                  <option value="5">±5 yd (Relaxed)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="form-field-full">
+              <label for="g-order">Rung Order</label>
+              <select id="g-order" class="select-input">
+                <option value="random" selected>Randomized</option>
+                <option value="ascending">Ascending (20→60)</option>
+                <option value="descending">Descending (60→20)</option>
+              </select>
+            </div>
+
+            <div class="game-form-grid">
+              <div class="form-field">
+                <label for="g-mode">Mode</label>
+                <select id="g-mode" class="select-input">
+                  <option value="ladder" selected>Climb Ladder (Must Hit)</option>
+                  <option value="combine">Combine (1 Shot / Rung)</option>
+                </select>
+              </div>
+              <div class="form-field">
+                <label for="g-metric">Scoring</label>
+                <select id="g-metric" class="select-input">
+                  <option value="carry" selected>Carry</option>
+                  <option value="total">Total</option>
+                </select>
+              </div>
+            </div>
+
+            <label class="check-row game-check-row">
+              <input id="g-check-offline" type="checkbox" />
+              <span>Require 2D Pin Radius (Include Offline)</span>
+            </label>
+
+            <div id="game-form-error" class="game-error hidden"></div>
+
+            <div class="game-btn-stack">
+              <button id="btn-game-start" class="btn-pill btn-game-primary">Start Random Ladder</button>
+              <div class="game-btn-row" id="game-active-actions">
+                <button id="btn-game-skip" class="btn-pill" disabled>Skip Rung</button>
+                <button id="btn-game-end" class="btn-pill btn-danger" disabled>End Game</button>
+              </div>
+              <button id="btn-game-score-shot" class="btn-pill btn-game-score" disabled title="Submit the currently selected or tweaked shot to score this rung">
+                Score Selected Shot
+              </button>
+            </div>
+          </div>
+
+          <div id="game-stats-section" class="game-stats-section hidden">
+            <div class="section-heading">Live Session Stats</div>
+            <div class="game-stats-grid">
+              <div class="gs-tile accent">
+                <span class="gs-label">Cleared</span>
+                <strong class="gs-val" id="gs-cleared">0 / 9</strong>
+              </div>
+              <div class="gs-tile gold">
+                <span class="gs-label">Points</span>
+                <strong class="gs-val" id="gs-points">0</strong>
+              </div>
+              <div class="gs-tile">
+                <span class="gs-label">Shots</span>
+                <strong class="gs-val" id="gs-shots">0</strong>
+              </div>
+              <div class="gs-tile">
+                <span class="gs-label">Hit %</span>
+                <strong class="gs-val" id="gs-hit-rate">0%</strong>
+              </div>
+              <div class="gs-tile">
+                <span class="gs-label">Streak</span>
+                <strong class="gs-val" id="gs-streak">0</strong>
+              </div>
+              <div class="gs-tile">
+                <span class="gs-label">Avg Prox</span>
+                <strong class="gs-val" id="gs-prox">—</strong>
+              </div>
+            </div>
+            <div class="gs-bias-bar">
+              <span>Short / Long Bias</span>
+              <strong id="gs-bias">—</strong>
+            </div>
+          </div>
+
+          <div id="game-rungs-section" class="hidden">
+            <div class="section-heading">
+              Ladder Rungs
+              <span id="game-rungs-summary" class="game-heading-meta"></span>
+            </div>
+            <div id="game-rungs-list" class="game-rungs-list"></div>
+          </div>
+
+          <div id="game-history-section" class="hidden">
+            <div class="section-heading">Recent Ladders</div>
+            <div id="game-history-list" class="game-history-list"></div>
+          </div>
+        </div>
+
+        <!-- Tab 3: Live What-If Sandbox -->
         <div class="tab-pane" id="tab-sandbox">
           <p class="pane-desc">
             Adjust launch parameters to explore how the R10 aerodynamic model responds in real time.

@@ -1062,11 +1062,175 @@
     ctx.restore();
   }
 
+  /**
+   * Project and draw the virtual Wedge Ladder target green, tolerance zone,
+   * gold bullseye ring, flagstick + pennant, and broadcast tag onto the AR ground plane.
+   */
+  function drawARTargetPin(ctx, w, h, arProj, target, units) {
+    if (!arProj || !target || !target.targetM || target.targetM <= 0) return;
+    const zCenter = target.targetM;
+    const tolM = Math.max(0.4, target.tolM || 2.74);
+    const bullM = Math.max(0.3, target.bullseyeM || 0.9144);
+    const checkOffline = !!target.checkOffline;
+
+    const projectLoop = (radiusM, segments = 36) => {
+      const pts = [];
+      for (let i = 0; i < segments; i++) {
+        const ang = (Math.PI * 2 * i) / segments;
+        const p = arProj.project([Math.cos(ang) * radiusM, 0, zCenter + Math.sin(ang) * radiusM]);
+        if (p) pts.push(p);
+      }
+      return pts;
+    };
+
+    const drawPoly = (pts, fillStyle, strokeStyle, lineWidth = 1.5, dash = []) => {
+      if (pts.length < 3) return;
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+      ctx.closePath();
+      if (fillStyle) {
+        ctx.fillStyle = fillStyle;
+        ctx.fill();
+      }
+      if (strokeStyle) {
+        ctx.strokeStyle = strokeStyle;
+        ctx.lineWidth = lineWidth;
+        if (dash.length) ctx.setLineDash(dash);
+        ctx.stroke();
+      }
+      ctx.restore();
+    };
+
+    // 1. Target green patch
+    const greenR = Math.max(tolM * 1.5, 4.5);
+    const greenLoop = projectLoop(greenR, 36);
+    drawPoly(greenLoop, "rgba(22, 163, 74, 0.24)", "rgba(134, 239, 172, 0.42)", 1.2);
+
+    // 2. Tolerance Zone: distance band OR 2D pin radius circle
+    if (checkOffline) {
+      const tolLoop = projectLoop(tolM, 36);
+      drawPoly(tolLoop, "rgba(56, 229, 140, 0.24)", "#38e58c", 2.0);
+    } else {
+      const zNear = Math.max(1, zCenter - tolM);
+      const zFar = zCenter + tolM;
+      const halfW = Math.min(18, Math.max(8, zCenter * 0.28));
+      const bandPts = [];
+      const steps = 12;
+      for (let i = 0; i <= steps; i++) {
+        const x = -halfW + (2 * halfW * i) / steps;
+        const p = arProj.project([x, 0, zNear]);
+        if (p) bandPts.push(p);
+      }
+      for (let i = steps; i >= 0; i--) {
+        const x = -halfW + (2 * halfW * i) / steps;
+        const p = arProj.project([x, 0, zFar]);
+        if (p) bandPts.push(p);
+      }
+      drawPoly(bandPts, "rgba(56, 229, 140, 0.20)", "rgba(56, 229, 140, 0.72)", 1.5, [6, 5]);
+
+      const tolLoop = projectLoop(tolM, 32);
+      drawPoly(tolLoop, "rgba(56, 229, 140, 0.14)", "rgba(56, 229, 140, 0.8)", 1.6);
+    }
+
+    // 3. Inner gold bullseye ring (1 yd radius)
+    const bullLoop = projectLoop(bullM, 28);
+    drawPoly(bullLoop, "rgba(250, 204, 21, 0.32)", "#facc15", 1.8);
+
+    // 4. Pin Flagstick, Pennant & Broadcast Tag
+    const base = arProj.project([0, 0, zCenter]);
+    const top = arProj.project([0, 2.55, zCenter]);
+    if (!base || !top) return;
+
+    ctx.save();
+    // Cup dot
+    ctx.fillStyle = "rgba(8, 13, 22, 0.85)";
+    ctx.beginPath();
+    ctx.ellipse(base.x, base.y, 4.2, 1.9, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "#facc15";
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    // Flagstick pole
+    ctx.strokeStyle = "#f8fafc";
+    ctx.lineWidth = 2.4;
+    ctx.shadowColor = "rgba(0,0,0,0.65)";
+    ctx.shadowBlur = 4;
+    ctx.beginPath();
+    ctx.moveTo(base.x, base.y);
+    ctx.lineTo(top.x, top.y);
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+
+    // Pennant (amber + emerald accent)
+    const polePx = Math.max(18, Math.hypot(top.x - base.x, top.y - base.y));
+    const flagW = Math.max(15, Math.min(30, polePx * 0.42));
+    const flagH = Math.max(9, Math.min(16, polePx * 0.22));
+    const wave = Math.sin(performance.now() * 0.005) * 2.2;
+
+    const grad = ctx.createLinearGradient(top.x, top.y, top.x + flagW, top.y + flagH * 0.5);
+    grad.addColorStop(0, "#f59e0b");
+    grad.addColorStop(1, "#38e58c");
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(top.x, top.y + 1);
+    ctx.quadraticCurveTo(top.x + flagW * 0.55, top.y + flagH * 0.2 + wave, top.x + flagW, top.y + flagH * 0.5 + wave * 0.6);
+    ctx.lineTo(top.x, top.y + flagH + 1);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255,255,255,0.6)";
+    ctx.lineWidth = 0.8;
+    ctx.stroke();
+
+    // Floating broadcast tag
+    const distText =
+      units === "metric"
+        ? `${zCenter.toFixed(1)} m`
+        : `${Math.round(target.targetYd ?? zCenter * YARDS_PER_METER)} yd`;
+    const label = `TARGET ${distText}`;
+    ctx.font = "800 10.5px -apple-system, sans-serif";
+    const padX = 8;
+    const tw = ctx.measureText(label).width;
+    const bw = tw + padX * 2;
+    const bh = 21;
+    const cx = Math.max(bw * 0.5 + 8, Math.min(w - bw * 0.5 - 8, top.x));
+    const cy = Math.max(bh * 0.5 + 8, Math.min(h - bh * 0.5 - 8, top.y - 16));
+    const bx = cx - bw * 0.5;
+    const by = cy - bh * 0.5;
+
+    ctx.fillStyle = "rgba(8, 13, 22, 0.88)";
+    ctx.strokeStyle = "#fbbf24";
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    const r = 6;
+    ctx.moveTo(bx + r, by);
+    ctx.lineTo(bx + bw - r, by);
+    ctx.quadraticCurveTo(bx + bw, by, bx + bw, by + r);
+    ctx.lineTo(bx + bw, by + bh - r);
+    ctx.quadraticCurveTo(bx + bw, by + bh, bx + bw - r, by + bh);
+    ctx.lineTo(bx + r, by + bh);
+    ctx.quadraticCurveTo(bx, by + bh, bx, by + bh - r);
+    ctx.lineTo(bx, by + r);
+    ctx.quadraticCurveTo(bx, by, bx + r, by);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = "#fef3c7";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(label, cx, cy + 0.5);
+    ctx.restore();
+  }
+
   window.R10CV = {
     isGreenTurfRGB,
     GolfBallTracker,
     createARProjection,
     drawARGuides,
     drawShotOriginMarker,
+    drawARTargetPin,
   };
 })();

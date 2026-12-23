@@ -74,6 +74,11 @@
       scanning: false,
       connecting: false,
     },
+    game: null,
+    gameBusy: false,
+    gameToastTimer: null,
+    lastGameToastKey: null,
+    gameDismissedId: null,
   };
 
   // DOM helpers
@@ -170,6 +175,593 @@
     if (d >= 158 && d <= 202) return `${deg}° (Headwind)`;
     if (d > 22 && d < 158) return `${deg}° (L→R Cross)`;
     return `${deg}° (R→L Cross)`;
+  }
+
+  // Wedge Ladder Game Helpers
+  function extractGameState(data) {
+    if (!data || typeof data !== "object") return null;
+    if (data.game && typeof data.game === "object") return data.game;
+    return data;
+  }
+
+  function getActiveGameTarget() {
+    const g = state.game;
+    if (!g || !g.active || g.status !== "playing") return null;
+    const targetYd = g.current_target_yd != null ? Number(g.current_target_yd) : null;
+    const targetM =
+      g.current_target_m != null
+        ? Number(g.current_target_m)
+        : targetYd != null
+          ? targetYd / YARDS_PER_METER
+          : null;
+    if (targetM == null || Number.isNaN(targetM) || targetM <= 0) return null;
+    const cfg = g.config || {};
+    const tolYd = Number(cfg.tolerance_yd ?? 3.0);
+    const tolM = tolYd / YARDS_PER_METER;
+    return {
+      targetYd: targetYd ?? targetM * YARDS_PER_METER,
+      targetM,
+      tolYd,
+      tolM,
+      bullseyeM: 1.0 / YARDS_PER_METER,
+      checkOffline: !!cfg.check_offline,
+      metric: cfg.metric || "carry",
+      rungIndex: Number(g.current_index ?? 0),
+      rungsTotal: Number(g.stats?.rungs_total ?? g.rungs?.length ?? cfg.rungs ?? 9),
+    };
+  }
+
+  function fmtGameDistYd(yd, imperialDecimals = 0) {
+    if (yd == null || Number.isNaN(Number(yd))) return "—";
+    const v = Number(yd);
+    if (state.units === "metric") {
+      return `${(v / YARDS_PER_METER).toFixed(1)} m`;
+    }
+    return `${v.toFixed(imperialDecimals)} yd`;
+  }
+
+  function fmtGameProx(proxYd, proxFt) {
+    if (proxYd == null && proxFt == null) return "—";
+    const yd = proxYd != null ? Number(proxYd) : Number(proxFt) / 3;
+    const ft = proxFt != null ? Number(proxFt) : yd * 3;
+    if (Number.isNaN(yd)) return "—";
+    if (state.units === "metric") {
+      return `${(yd / YARDS_PER_METER).toFixed(1)} m`;
+    }
+    if (ft < 30) return `${ft.toFixed(1)} ft`;
+    return `${yd.toFixed(1)} yd`;
+  }
+
+  function fmtGameSignedErr(errYd) {
+    if (errYd == null || Number.isNaN(Number(errYd))) return "—";
+    const v = Number(errYd);
+    if (state.units === "metric") {
+      const m = v / YARDS_PER_METER;
+      const sign = m > 0.05 ? "+" : "";
+      return `${sign}${m.toFixed(1)} m`;
+    }
+    const sign = v > 0.05 ? "+" : "";
+    return `${sign}${v.toFixed(1)} yd`;
+  }
+
+  function fmtGameBias(avgErrYd) {
+    if (avgErrYd == null || Number.isNaN(Number(avgErrYd))) return "—";
+    const v = Number(avgErrYd);
+    if (Math.abs(v) < 0.15) return "On Target (0.0)";
+    const dir = v > 0 ? "long" : "short";
+    return `Avg ${fmtGameSignedErr(v)} (${dir})`;
+  }
+
+  function switchRightTab(tabName) {
+    const tabBar = $("right-tabs");
+    if (!tabBar) return;
+    for (const b of tabBar.querySelectorAll("button[data-tab]")) {
+      b.classList.toggle("active", b.dataset.tab === tabName);
+    }
+    for (const pane of document.querySelectorAll(".tab-pane")) {
+      pane.classList.toggle("active", pane.id === `tab-${tabName}`);
+    }
+  }
+
+  function setGameError(msg) {
+    const el = $("game-form-error");
+    if (!el) return;
+    if (!msg) {
+      el.textContent = "";
+      el.classList.add("hidden");
+    } else {
+      el.textContent = msg;
+      el.classList.remove("hidden");
+    }
+  }
+
+  function syncGameFormFromConfig(cfg) {
+    if (!cfg || typeof cfg !== "object") return;
+    if (cfg.min_yd != null) $("g-min-yd").value = String(cfg.min_yd);
+    if (cfg.max_yd != null) $("g-max-yd").value = String(cfg.max_yd);
+    if (cfg.rungs != null) {
+      const sel = $("g-rungs");
+      if ([...sel.options].some((o) => Number(o.value) === Number(cfg.rungs))) {
+        sel.value = String(cfg.rungs);
+      }
+    }
+    if (cfg.order != null) {
+      const sel = $("g-order");
+      const val = String(cfg.order);
+      if ([...sel.options].some((o) => o.value === val)) sel.value = val;
+    }
+    if (cfg.tolerance_yd != null) {
+      const sel = $("g-tolerance");
+      if ([...sel.options].some((o) => Number(o.value) === Number(cfg.tolerance_yd))) {
+        sel.value = String(Number(cfg.tolerance_yd));
+      }
+    }
+    if (cfg.mode != null) {
+      const sel = $("g-mode");
+      if ([...sel.options].some((o) => o.value === cfg.mode)) sel.value = cfg.mode;
+    }
+    if (cfg.metric != null) {
+      const sel = $("g-metric");
+      if ([...sel.options].some((o) => o.value === cfg.metric)) sel.value = cfg.metric;
+    }
+    if (cfg.check_offline != null) {
+      $("g-check-offline").checked = !!cfg.check_offline;
+    }
+  }
+
+  function readGameFormConfig() {
+    let minYd = Number($("g-min-yd").value);
+    let maxYd = Number($("g-max-yd").value);
+    if (Number.isNaN(minYd) || minYd < 5) minYd = 20;
+    if (Number.isNaN(maxYd) || maxYd < 10) maxYd = 60;
+    if (minYd >= maxYd) {
+      const tmp = minYd;
+      minYd = Math.max(5, Math.min(tmp, maxYd));
+      maxYd = Math.max(minYd + 5, tmp);
+      $("g-min-yd").value = String(minYd);
+      $("g-max-yd").value = String(maxYd);
+    }
+    return {
+      min_yd: minYd,
+      max_yd: maxYd,
+      rungs: Number($("g-rungs").value) || 9,
+      order: $("g-order").value || "random",
+      tolerance_yd: Number($("g-tolerance").value) || 3.0,
+      mode: $("g-mode").value || "ladder",
+      metric: $("g-metric").value || "carry",
+      check_offline: !!$("g-check-offline").checked,
+    };
+  }
+
+  function hideGameToast() {
+    if (state.gameToastTimer) {
+      clearTimeout(state.gameToastTimer);
+      state.gameToastTimer = null;
+    }
+    $("game-toast").classList.add("hidden");
+  }
+
+  function showGameToast(lr, gameState) {
+    if (!lr) return;
+    const toast = $("game-toast");
+    const badge = $("game-toast-badge");
+    const ptsEl = $("game-toast-pts");
+    const detailEl = $("game-toast-detail");
+
+    toast.classList.remove("hidden", "toast-hit", "toast-bullseye", "toast-miss");
+    // Restart entrance animation cleanly
+    toast.style.animation = "none";
+    void toast.offsetWidth;
+    toast.style.animation = "";
+
+    const cfg = gameState?.config || {};
+    const metricLabel = cfg.metric === "total" ? "total" : "carry";
+    const actualTxt = fmtGameDistYd(lr.actual_yd, 1);
+    const errTxt = fmtGameSignedErr(lr.error_yd);
+    const proxTxt = fmtGameProx(lr.proximity_yd, lr.proximity_ft);
+    const targetTxt = fmtGameDistYd(lr.target_yd, state.units === "metric" ? 1 : 0);
+
+    if (lr.hit) {
+      if (lr.bullseye) {
+        toast.classList.add("toast-bullseye");
+        badge.textContent = "★ BULLSEYE!";
+      } else {
+        toast.classList.add("toast-hit");
+        badge.textContent = "✓ HIT!";
+      }
+      ptsEl.textContent = `+${Math.round(lr.points ?? 0)} pts`;
+      detailEl.textContent = `${actualTxt} ${metricLabel} (${errTxt}) · ${proxTxt} from pin`;
+    } else {
+      toast.classList.add("toast-miss");
+      badge.textContent = "✗ MISS";
+      ptsEl.textContent = lr.points ? `+${Math.round(lr.points)} pts` : "0 pts";
+      const errVal = Number(lr.error_yd ?? 0);
+      const tolYd = Number(cfg.tolerance_yd ?? 3.0);
+      let reason;
+      if (cfg.check_offline && Math.abs(errVal) <= tolYd) {
+        const offAbs = Math.abs(Number(lr.offline_yd ?? 0));
+        const offDir = Number(lr.offline_yd ?? 0) >= 0 ? "R" : "L";
+        reason = `${fmtGameDistYd(offAbs, 1)} ${offDir} offline (${proxTxt} from pin)`;
+      } else {
+        const sl = errVal >= 0 ? "long" : "short";
+        reason = `${errTxt} ${sl} (${actualTxt} ${metricLabel})`;
+      }
+      const nextHint = lr.completed
+        ? "final rung complete"
+        : lr.advanced
+          ? "next rung"
+          : `try ${targetTxt} again`;
+      detailEl.textContent = `${reason} · ${nextHint}`;
+    }
+
+    if (state.gameToastTimer) clearTimeout(state.gameToastTimer);
+    state.gameToastTimer = setTimeout(() => {
+      $("game-toast").classList.add("hidden");
+      state.gameToastTimer = null;
+    }, 4500);
+  }
+
+  function updateGameActionButtons() {
+    const g = state.game;
+    const isPlaying = !!(g && g.active && g.status === "playing");
+    const rec = getSelectedShot();
+    const canScore = isPlaying && !!rec?.flight && !state.gameBusy;
+
+    const btnStart = $("btn-game-start");
+    btnStart.disabled = state.gameBusy;
+    btnStart.textContent = isPlaying ? "New Shuffle" : "Start Random Ladder";
+
+    $("btn-game-skip").disabled = !isPlaying || state.gameBusy;
+    $("btn-game-end").disabled = !isPlaying || state.gameBusy;
+
+    const btnScore = $("btn-game-score-shot");
+    btnScore.disabled = !canScore;
+    if (rec?.flight) {
+      const m = rec.flight.metrics;
+      const metric = g?.config?.metric === "total" ? m.total_m ?? m.carry_m : m.carry_m;
+      btnScore.textContent = `Score Selected Shot (${fmtDist(metric, 1)})`;
+    } else {
+      btnScore.textContent = "Score Selected Shot";
+    }
+  }
+
+  function renderGameUI() {
+    const g = state.game;
+    const target = getActiveGameTarget();
+    const isPlaying = !!(g && g.active && g.status === "playing");
+    const isCompleted = !!(g && g.status === "completed");
+
+    // Topbar Game Mode button & Tab dot
+    const topBtn = $("btn-gamemode");
+    const topLbl = $("game-btn-label");
+    topBtn.classList.toggle("active", isPlaying);
+    $("tab-btn-game").classList.toggle("game-running", isPlaying);
+    if (isPlaying && target) {
+      topLbl.textContent = `Ladder: ${fmtGameDistYd(target.targetYd, state.units === "metric" ? 1 : 0)}`;
+    } else {
+      topLbl.textContent = "Ladder Game";
+    }
+
+    // Sidebar status badge
+    const badge = $("game-status-badge");
+    badge.classList.remove("status-playing", "status-completed");
+    if (isPlaying) {
+      badge.textContent = "Playing";
+      badge.classList.add("status-playing");
+    } else if (isCompleted) {
+      badge.textContent = "Completed";
+      badge.classList.add("status-completed");
+    } else {
+      badge.textContent = "Idle";
+    }
+
+    updateGameActionButtons();
+
+    // On-Canvas Top-Center Broadcast Target HUD
+    const hud = $("game-hud");
+    if (isPlaying && target) {
+      hud.classList.remove("hidden");
+      const stats = g.stats || {};
+      const tolTxt =
+        state.units === "metric"
+          ? `±${target.tolM.toFixed(1)} m`
+          : `±${Number(target.tolYd).toFixed(target.tolYd % 1 ? 1 : 0)} yd`;
+      const modeDetail = target.checkOffline ? `${tolTxt} · 2D pin` : `${tolTxt} ${target.metric}`;
+      $("hud-rung").textContent = `RUNG ${target.rungIndex + 1} / ${target.rungsTotal}`;
+      $("hud-window").textContent = modeDetail;
+      $("hud-target").textContent = fmtGameDistYd(
+        target.targetYd,
+        state.units === "metric" ? 1 : 0
+      );
+      const streak = Number(stats.streak ?? 0);
+      const streakEl = $("hud-streak");
+      streakEl.textContent = streak > 0 ? `🔥 ${streak} STREAK` : "0 STREAK";
+      streakEl.classList.toggle("cold", streak <= 0);
+      $("hud-points").textContent = `${Math.round(stats.total_points ?? 0)} pts`;
+    } else {
+      hud.classList.add("hidden");
+    }
+
+    // Live Stats Section
+    const statsSection = $("game-stats-section");
+    const hasSession = !!(g && (isPlaying || isCompleted) && Array.isArray(g.rungs) && g.rungs.length > 0);
+    statsSection.classList.toggle("hidden", !hasSession);
+    if (hasSession) {
+      const st = g.stats || {};
+      const cleared = st.rungs_cleared ?? 0;
+      const total = st.rungs_total ?? g.rungs.length;
+      const streak = st.streak ?? 0;
+      const bestStreak = st.best_streak ?? streak;
+      $("gs-cleared").textContent = `${cleared} / ${total}`;
+      $("gs-points").textContent = String(Math.round(st.total_points ?? 0));
+      $("gs-shots").textContent = String(st.total_shots ?? 0);
+      $("gs-hit-rate").textContent = `${Math.round(st.hit_rate_pct ?? 0)}%`;
+      $("gs-streak").textContent = bestStreak > streak ? `${streak} (${bestStreak})` : String(streak);
+      $("gs-prox").textContent = fmtGameProx(st.avg_proximity_yd, st.avg_proximity_ft);
+      $("gs-bias").textContent = fmtGameBias(st.avg_error_yd);
+    }
+
+    // Visual Rung Ladder List
+    const rungsSection = $("game-rungs-section");
+    const rungsList = $("game-rungs-list");
+    rungsSection.classList.toggle("hidden", !hasSession);
+    rungsList.innerHTML = "";
+    if (hasSession) {
+      const cfg = g.config || {};
+      $("game-rungs-summary").textContent = `${fmtGameDistYd(cfg.min_yd ?? 20, 0)}–${fmtGameDistYd(cfg.max_yd ?? 60, 0)}`;
+      for (const rung of g.rungs) {
+        const row = document.createElement("div");
+        const rStatus = rung.status || "pending";
+        row.className = `rung-row rung-${rStatus}`;
+
+        const num = document.createElement("div");
+        num.className = "rung-num";
+        num.textContent = `#${(rung.index ?? 0) + 1}`;
+
+        const main = document.createElement("div");
+        main.className = "rung-main";
+
+        const tLine = document.createElement("div");
+        tLine.className = "rung-target-line";
+        const distEl = document.createElement("span");
+        distEl.className = "rung-dist";
+        distEl.textContent = fmtGameDistYd(
+          rung.target_yd,
+          state.units === "metric" ? 1 : 0
+        );
+        tLine.appendChild(distEl);
+
+        const attempts = Array.isArray(rung.attempts) ? rung.attempts : [];
+        const sub = document.createElement("div");
+        sub.className = "rung-sub";
+        const parts = [];
+        if (attempts.length > 0) {
+          parts.push(`${attempts.length} ${attempts.length === 1 ? "shot" : "shots"}`);
+        } else if (rStatus === "active") {
+          parts.push("Up now — hit target");
+        } else if (rStatus === "skipped") {
+          parts.push("Skipped");
+        } else {
+          parts.push("Upcoming");
+        }
+        if (rung.best_proximity_yd != null) {
+          parts.push(`Best ${fmtGameProx(rung.best_proximity_yd, null)}`);
+        }
+        sub.textContent = parts.join(" · ");
+
+        main.appendChild(tLine);
+        main.appendChild(sub);
+
+        const right = document.createElement("div");
+        right.className = "rung-right";
+        const stBadge = document.createElement("span");
+        stBadge.className = `rung-badge ${rStatus}`;
+        stBadge.textContent = rStatus.toUpperCase();
+        right.appendChild(stBadge);
+
+        const rungPts = attempts.reduce((acc, a) => acc + Number(a.points || 0), 0);
+        if (rungPts > 0) {
+          const ptsEl = document.createElement("span");
+          ptsEl.className = "rung-pts";
+          ptsEl.textContent = `+${Math.round(rungPts)} pts`;
+          right.appendChild(ptsEl);
+        }
+
+        row.appendChild(num);
+        row.appendChild(main);
+        row.appendChild(right);
+        rungsList.appendChild(row);
+      }
+    }
+
+    // Recent Completed Ladders History
+    const histSection = $("game-history-section");
+    const histList = $("game-history-list");
+    const history = Array.isArray(g?.history) ? g.history : [];
+    histSection.classList.toggle("hidden", history.length === 0);
+    histList.innerHTML = "";
+    for (const item of history.slice(0, 6)) {
+      const hStats = item.stats || item;
+      const hCfg = item.config || item;
+      const hCleared = hStats.rungs_cleared ?? item.rungs_cleared ?? 0;
+      const hTotal = hStats.rungs_total ?? item.rungs_total ?? hCfg.rungs ?? 9;
+      const hHitPct = Math.round(hStats.hit_rate_pct ?? item.hit_rate_pct ?? 0);
+      const hPts = Math.round(hStats.total_points ?? item.total_points ?? item.points ?? 0);
+      const hProx = fmtGameProx(
+        hStats.avg_proximity_yd ?? item.avg_proximity_yd,
+        hStats.avg_proximity_ft ?? item.avg_proximity_ft
+      );
+      const minY = hCfg.min_yd ?? 20;
+      const maxY = hCfg.max_yd ?? 60;
+      const modeName = hCfg.mode === "combine" ? "Combine" : "Ladder";
+
+      const row = document.createElement("div");
+      row.className = "history-row";
+      row.innerHTML = `<div><div class="history-title">${modeName} · ${fmtGameDistYd(minY, 0)}–${fmtGameDistYd(maxY, 0)}</div><div class="history-sub">${hCleared}/${hTotal} cleared · ${hHitPct}% hit · Prox ${hProx}</div></div><span class="history-score">${hPts} pts</span>`;
+      histList.appendChild(row);
+    }
+
+    // Completion Celebration Banner on Canvas
+    const banner = $("game-complete-banner");
+    const showComplete = isCompleted && state.gameDismissedId !== g.id;
+    banner.classList.toggle("hidden", !showComplete);
+    if (showComplete) {
+      const st = g.stats || {};
+      const cfg = g.config || {};
+      $("gc-eyebrow").textContent =
+        cfg.mode === "combine" ? "WEDGE COMBINE COMPLETE" : "WEDGE LADDER COMPLETE";
+      $("gc-points").textContent = String(Math.round(st.total_points ?? 0));
+      $("gc-cleared").textContent = `${st.rungs_cleared ?? 0} / ${st.rungs_total ?? g.rungs?.length ?? 0}`;
+      $("gc-hit-rate").textContent = `${Math.round(st.hit_rate_pct ?? 0)}%`;
+      $("gc-prox").textContent = fmtGameProx(st.avg_proximity_yd, st.avg_proximity_ft);
+      $("gc-bias").textContent = fmtGameBias(st.avg_error_yd);
+      $("gc-shots").textContent = String(st.total_shots ?? 0);
+      $("gc-streak").textContent = String(st.best_streak ?? st.streak ?? 0);
+    }
+  }
+
+  function applyGameState(raw, opts = { showToast: true }) {
+    const g = extractGameState(raw);
+    if (!g) return;
+    const prevId = state.game?.id || null;
+    state.game = g;
+
+    if (g.id && g.id !== prevId) {
+      state.gameDismissedId = null;
+    }
+
+    const lr = g.last_result;
+    if (lr) {
+      const toastKey = `${g.id || "g"}:${g.stats?.total_shots ?? 0}:${lr.shot_id || ""}:${lr.target_yd ?? ""}:${lr.actual_yd ?? ""}`;
+      if (toastKey !== state.lastGameToastKey) {
+        state.lastGameToastKey = toastKey;
+        if (opts?.showToast) {
+          showGameToast(lr, g);
+        }
+      }
+    }
+
+    renderGameUI();
+    drawMain3D();
+    drawSideProfile();
+    drawTopDown();
+  }
+
+  async function startGame(overrideConfig = null) {
+    setGameError("");
+    state.gameBusy = true;
+    updateGameActionButtons();
+    try {
+      const body = overrideConfig || readGameFormConfig();
+      const res = await fetch("/api/game/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setGameError(data.error || `Could not start game (HTTP ${res.status})`);
+        return false;
+      }
+      hideGameToast();
+      state.gameDismissedId = null;
+      const g = extractGameState(data);
+      if (g?.config) syncGameFormFromConfig(g.config);
+      applyGameState(g, { showToast: false });
+      return true;
+    } catch (err) {
+      setGameError(`Failed to start game: ${err.message || err}`);
+      return false;
+    } finally {
+      state.gameBusy = false;
+      updateGameActionButtons();
+    }
+  }
+
+  async function scoreSelectedShot() {
+    const rec = getSelectedShot();
+    if (!rec || !rec.flight || !rec.flight.metrics) {
+      setGameError("Select a shot first to score it.");
+      return;
+    }
+    setGameError("");
+    state.gameBusy = true;
+    updateGameActionButtons();
+    try {
+      const m = rec.flight.metrics;
+      const payload = {
+        shot_id: rec.id,
+        label: rec.label,
+        carry_yd: Number(((m.carry_m ?? 0) * YARDS_PER_METER).toFixed(2)),
+        total_yd: Number((((m.total_m ?? m.carry_m) ?? 0) * YARDS_PER_METER).toFixed(2)),
+        offline_yd: Number(((m.offline_m ?? 0) * YARDS_PER_METER).toFixed(2)),
+      };
+      const res = await fetch("/api/game/shot", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setGameError(data.error || `Could not score shot (HTTP ${res.status})`);
+        return;
+      }
+      applyGameState(data, { showToast: true });
+    } catch (err) {
+      setGameError(`Score shot error: ${err.message || err}`);
+    } finally {
+      state.gameBusy = false;
+      updateGameActionButtons();
+    }
+  }
+
+  async function skipGameRung() {
+    setGameError("");
+    state.gameBusy = true;
+    updateGameActionButtons();
+    try {
+      const res = await fetch("/api/game/skip", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setGameError(data.error || `Could not skip rung (HTTP ${res.status})`);
+        return;
+      }
+      applyGameState(data, { showToast: false });
+    } catch (err) {
+      setGameError(`Skip error: ${err.message || err}`);
+    } finally {
+      state.gameBusy = false;
+      updateGameActionButtons();
+    }
+  }
+
+  async function endGame() {
+    setGameError("");
+    state.gameBusy = true;
+    updateGameActionButtons();
+    try {
+      const res = await fetch("/api/game/end", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setGameError(data.error || `Could not end game (HTTP ${res.status})`);
+        return;
+      }
+      hideGameToast();
+      applyGameState(data, { showToast: false });
+    } catch (err) {
+      setGameError(`End game error: ${err.message || err}`);
+    } finally {
+      state.gameBusy = false;
+      updateGameActionButtons();
+    }
   }
 
   // Sample trajectory point at time t (interpolated across flight + rollout)
@@ -472,6 +1064,13 @@
           console.error("Failed to process live shot event:", err);
         }
       });
+      es.addEventListener("game", (ev) => {
+        try {
+          applyGameState(JSON.parse(ev.data), { showToast: true });
+        } catch (err) {
+          console.error("Failed to process game event:", err);
+        }
+      });
     }
 
     // Lightweight SSE-backup sync (1.5s): protects iOS Safari over self-signed HTTPS if SSE stalls
@@ -481,6 +1080,21 @@
         if (!res.ok) return;
         const h = await res.json();
         if (h.live) updateLiveStatus(h.live);
+        if (h.game) {
+          applyGameState(h.game, { showToast: true });
+        } else {
+          const localActive = !!(state.game && state.game.active && state.game.status === "playing");
+          const localGameShots = Number(state.game?.stats?.total_shots ?? 0);
+          if (
+            (typeof h.game_active === "boolean" && h.game_active !== localActive) ||
+            (typeof h.game_shots === "number" && h.game_shots !== localGameShots)
+          ) {
+            const gRes = await fetch("/api/game/state", { cache: "no-store" });
+            if (gRes.ok) {
+              applyGameState(await gRes.json(), { showToast: true });
+            }
+          }
+        }
         if (typeof h.shot_count === "number" && h.shot_count > state.knownServerShotCount) {
           const sRes = await fetch("/api/shots", { cache: "no-store" });
           if (!sRes.ok) return;
@@ -493,6 +1107,9 @@
           );
           for (let i = newestMissing.length - 1; i >= 0; i--) {
             await ingestLiveShot(newestMissing[i]);
+          }
+          if (sData.game) {
+            applyGameState(sData.game, { showToast: true });
           }
         }
       } catch {
@@ -510,6 +1127,13 @@
     state.presets = prepareRecords(data.presets || [], state.shots.length, false);
     if (data.ble) applyBleState(data.ble);
     if (data.live) updateLiveStatus(data.live);
+    if (data.game) {
+      const g = extractGameState(data.game);
+      if (g?.config) syncGameFormFromConfig(g.config);
+      applyGameState(g, { showToast: false });
+    } else {
+      renderGameUI();
+    }
 
     if (state.shots.length > 0) {
       selectShot(state.shots[0].id, true);
@@ -600,6 +1224,7 @@
       }
     }
     renderShotLists();
+    updateGameActionButtons();
     if (autoPlay) {
       restartPlayback();
     } else {
@@ -927,25 +1552,41 @@
   }
 
   function computeCamera(visibleShots, primaryShot, t) {
-    let maxCarry = 80;
-    let maxApex = 18;
+    const gameTarget = getActiveGameTarget();
+    let shotMaxCarry = 0;
+    let shotMaxApex = 0;
     for (const s of visibleShots) {
       const m = s.flight?.metrics;
       if (m) {
-        maxCarry = Math.max(maxCarry, m.total_m || m.carry_m || 60);
-        maxApex = Math.max(maxApex, m.apex_m || 15);
+        shotMaxCarry = Math.max(shotMaxCarry, m.total_m || m.carry_m || 0);
+        shotMaxApex = Math.max(shotMaxApex, m.apex_m || 0);
       }
     }
+
+    const wedgeFocus =
+      !!gameTarget &&
+      (visibleShots.length === 0 || shotMaxCarry <= Math.max(gameTarget.targetM * 1.55, 78));
+
+    let maxCarry = wedgeFocus
+      ? Math.max(gameTarget.targetM * 1.2, shotMaxCarry * 1.05, 24)
+      : Math.max(80, shotMaxCarry, gameTarget ? gameTarget.targetM * 1.2 : 0);
+    let maxApex = wedgeFocus
+      ? Math.max(6, Math.min(20, shotMaxApex || gameTarget.targetM * 0.25))
+      : Math.max(18, shotMaxApex);
 
     let pos;
     let target;
     let up = [0, 1, 0];
 
     if (state.cameraPreset === "tee") {
-      const distBack = 7.5 / state.camera.zoom;
+      const distBack = (wedgeFocus ? Math.max(4.6, Math.min(7.2, maxCarry * 0.14)) : 7.5) / state.camera.zoom;
       const basePos = [0, state.camera.height, -distBack];
-      const lookZ = Math.max(45, maxCarry * 0.62);
-      const lookY = Math.max(3.5, maxApex * 0.34);
+      const lookZ = wedgeFocus
+        ? Math.max(18, gameTarget.targetM * 0.85)
+        : Math.max(45, maxCarry * 0.62);
+      const lookY = wedgeFocus
+        ? Math.max(1.8, Math.min(4.2, maxApex * 0.28))
+        : Math.max(3.5, maxApex * 0.34);
       target = [0, lookY, lookZ];
 
       // Apply user orbit yaw/pitch around tee
@@ -953,38 +1594,38 @@
       const yaw = state.camera.yaw;
       pos = [
         -Math.sin(yaw) * r,
-        Math.max(0.4, state.camera.height + state.camera.pitch * 18),
+        Math.max(0.4, state.camera.height + state.camera.pitch * (wedgeFocus ? 10 : 18)),
         -Math.cos(yaw) * r,
       ];
       target = [
         Math.sin(yaw) * lookZ * 0.35,
-        Math.max(0.5, lookY - state.camera.pitch * 26),
+        Math.max(0.5, lookY - state.camera.pitch * (wedgeFocus ? 14 : 26)),
         lookZ,
       ];
     } else if (state.cameraPreset === "follow" && primaryShot?.flight) {
       const pt = samplePointAtTime(primaryShot.flight, t);
-      const followBack = 14 / state.camera.zoom;
+      const followBack = (wedgeFocus ? 9.5 : 14) / state.camera.zoom;
       pos = [
         pt.x_m * 0.72 + Math.sin(state.camera.yaw) * 10,
-        Math.max(2.2, pt.y_m * 0.65 + 3.2 + state.camera.pitch * 12),
+        Math.max(2.0, pt.y_m * 0.65 + (wedgeFocus ? 2.4 : 3.2) + state.camera.pitch * 12),
         pt.z_m - followBack,
       ];
-      target = [pt.x_m, Math.max(1.2, pt.y_m * 0.85), pt.z_m + 35];
+      target = [pt.x_m, Math.max(1.0, pt.y_m * 0.85), pt.z_m + (wedgeFocus ? 22 : 35)];
     } else if (state.cameraPreset === "side") {
       const midZ = maxCarry * 0.5;
-      const sideDist = Math.max(65, maxCarry * 0.92) / state.camera.zoom;
+      const sideDist = Math.max(wedgeFocus ? 32 : 65, maxCarry * 0.95) / state.camera.zoom;
       const yaw = Math.PI / 2 + state.camera.yaw;
       pos = [
         Math.sin(yaw) * sideDist,
-        Math.max(4, maxApex * 0.55 + state.camera.pitch * 30),
+        Math.max(wedgeFocus ? 3 : 4, maxApex * 0.55 + state.camera.pitch * 30),
         midZ - Math.cos(yaw) * sideDist,
       ];
       target = [0, maxApex * 0.42, midZ];
     } else {
       // Top-down perspective
       const midZ = maxCarry * 0.5;
-      const height = Math.max(85, maxCarry * 1.15) / state.camera.zoom;
-      pos = [Math.sin(state.camera.yaw) * 20, height, midZ - 12];
+      const height = Math.max(wedgeFocus ? 42 : 85, maxCarry * 1.2) / state.camera.zoom;
+      pos = [Math.sin(state.camera.yaw) * (wedgeFocus ? 12 : 20), height, midZ - (wedgeFocus ? 6 : 12)];
       target = [0, 0, midZ];
       up = [0, 0, 1];
     }
@@ -1233,6 +1874,11 @@
 
       window.R10CV.drawARGuides(ctx, w, h, liveProj, tr, state.units, state.ar.showGuides);
 
+      const gameTarget = getActiveGameTarget();
+      if (gameTarget && typeof window.R10CV.drawARTargetPin === "function") {
+        window.R10CV.drawARTargetPin(ctx, w, h, liveProj, gameTarget, state.units);
+      }
+
       // Auto-expire pre-shot launch anchor after 5s if no R10 shot arrived
       if (state.ar.pendingLaunchAnchor && now - state.ar.pendingLaunchAnchor.ts > 5000) {
         state.ar.pendingLaunchAnchor = null;
@@ -1425,6 +2071,36 @@
       ctx.fill();
     }
 
+    // Active Wedge Ladder Target Green, Tolerance Zone & Pin Flag
+    const gameTarget = getActiveGameTarget();
+    if (gameTarget) {
+      // Subtle intermediate 10-yd / 10-m wedge zone arcs for depth perception
+      if (gameTarget.targetM < 85) {
+        const subStep = state.units === "imperial" ? 10 / YARDS_PER_METER : 10;
+        for (let k = 1; k <= 7; k++) {
+          if (k === 5) continue; // 50 already drawn
+          const dm = k * subStep;
+          ctx.strokeStyle = "rgba(255, 255, 255, 0.08)";
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          let s = false;
+          for (let ang = -20; ang <= 20; ang += 4) {
+            const rad = (ang * Math.PI) / 180;
+            const p = projectFn([Math.sin(rad) * dm, 0, Math.cos(rad) * dm]);
+            if (!p) continue;
+            if (!s) {
+              ctx.moveTo(p.x, p.y);
+              s = true;
+            } else {
+              ctx.lineTo(p.x, p.y);
+            }
+          }
+          ctx.stroke();
+        }
+      }
+      drawTargetGreen3D(ctx, projectFn, gameTarget, w, h);
+    }
+
     // Render each visible shot (non-primary first so primary sits on top)
     const ordered = [...visible].sort((a, b) =>
       a.id === state.selectedId ? 1 : b.id === state.selectedId ? -1 : 0
@@ -1436,6 +2112,153 @@
 
     // Update live TV Corner Bug
     updateTVBug(primary, t);
+  }
+
+  function drawTargetGreen3D(ctx, projectFn, target, w, h) {
+    const zCenter = target.targetM;
+    const tolM = target.tolM;
+    const bullM = target.bullseyeM;
+
+    const projectLoop = (radiusX, radiusZ, segments = 44) => {
+      const pts = [];
+      for (let i = 0; i < segments; i++) {
+        const ang = (Math.PI * 2 * i) / segments;
+        const p = projectFn([Math.cos(ang) * radiusX, 0, zCenter + Math.sin(ang) * radiusZ]);
+        if (p) pts.push(p);
+      }
+      return pts;
+    };
+
+    const drawPoly = (pts, fillStyle, strokeStyle, lineWidth = 1.5, dash = []) => {
+      if (pts.length < 3) return;
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+      ctx.closePath();
+      if (fillStyle) {
+        ctx.fillStyle = fillStyle;
+        ctx.fill();
+      }
+      if (strokeStyle) {
+        ctx.strokeStyle = strokeStyle;
+        ctx.lineWidth = lineWidth;
+        if (dash.length) ctx.setLineDash(dash);
+        ctx.stroke();
+      }
+      ctx.restore();
+    };
+
+    // 1. Manicured Target Green Collar + Surface
+    const greenR = Math.max(tolM * 1.75, 5.8);
+    const collarPts = projectLoop(greenR * 1.18, greenR * 1.05, 44);
+    drawPoly(collarPts, "rgba(21, 128, 61, 0.28)", "rgba(134, 239, 172, 0.22)", 1.0);
+    const greenPts = projectLoop(greenR, greenR * 0.92, 44);
+    drawPoly(greenPts, "rgba(34, 197, 94, 0.28)", "rgba(134, 239, 172, 0.42)", 1.3);
+
+    // 2. Tolerance Zone (Distance Band OR 2D Pin Radius Circle)
+    if (target.checkOffline) {
+      const tolPts = projectLoop(tolM, tolM, 44);
+      drawPoly(tolPts, "rgba(56, 229, 140, 0.24)", "#38e58c", 2.0);
+    } else {
+      const zNear = Math.max(0.5, zCenter - tolM);
+      const zFar = zCenter + tolM;
+      const halfW = 18;
+      const bandPts = [];
+      const steps = 14;
+      for (let i = 0; i <= steps; i++) {
+        const x = -halfW + (2 * halfW * i) / steps;
+        const p = projectFn([x, 0, zNear]);
+        if (p) bandPts.push(p);
+      }
+      for (let i = steps; i >= 0; i--) {
+        const x = -halfW + (2 * halfW * i) / steps;
+        const p = projectFn([x, 0, zFar]);
+        if (p) bandPts.push(p);
+      }
+      drawPoly(bandPts, "rgba(56, 229, 140, 0.18)", "rgba(56, 229, 140, 0.65)", 1.4, [6, 5]);
+
+      const tolPts = projectLoop(tolM, tolM, 40);
+      drawPoly(tolPts, "rgba(56, 229, 140, 0.15)", "rgba(56, 229, 140, 0.85)", 1.6);
+    }
+
+    // 3. Inner Gold Bullseye Ring (1.0 yd radius)
+    const bullPts = projectLoop(bullM, bullM, 32);
+    drawPoly(bullPts, "rgba(250, 204, 21, 0.34)", "#facc15", 1.8);
+
+    // 4. Tall White Pin Flagstick + Amber/Emerald Pennant + Floating Broadcast Tag
+    const base = projectFn([0, 0, zCenter]);
+    const top = projectFn([0, 2.75, zCenter]);
+    if (!base || !top) return;
+
+    ctx.save();
+    // Subtle ground shadow of pole
+    const shadowTip = projectFn([1.4, 0, zCenter + 0.5]);
+    if (shadowTip) {
+      ctx.strokeStyle = "rgba(0, 0, 0, 0.36)";
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(base.x, base.y);
+      ctx.lineTo(shadowTip.x, shadowTip.y);
+      ctx.stroke();
+    }
+
+    // Golf cup dot
+    ctx.fillStyle = "#080d14";
+    ctx.beginPath();
+    ctx.ellipse(base.x, base.y, 4.4, 2.0, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "#facc15";
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    // Flagstick
+    ctx.strokeStyle = "#f8fafc";
+    ctx.lineWidth = 2.4;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(base.x, base.y);
+    ctx.lineTo(top.x, top.y);
+    ctx.stroke();
+
+    // Gold finial
+    ctx.fillStyle = "#fbbf24";
+    ctx.beginPath();
+    ctx.arc(top.x, top.y, 2.3, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Amber/Emerald Pennant
+    const polePx = Math.max(20, Math.hypot(top.x - base.x, top.y - base.y));
+    const flagW = Math.max(16, Math.min(32, polePx * 0.44));
+    const flagH = Math.max(9, Math.min(17, polePx * 0.24));
+    const wave = Math.sin(performance.now() * 0.0045) * 2.0;
+
+    const grad = ctx.createLinearGradient(top.x, top.y, top.x + flagW, top.y + flagH * 0.5);
+    grad.addColorStop(0, "#f59e0b");
+    grad.addColorStop(0.65, "#fbbf24");
+    grad.addColorStop(1, "#38e58c");
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(top.x, top.y + 1);
+    ctx.quadraticCurveTo(
+      top.x + flagW * 0.55,
+      top.y + flagH * 0.22 + wave,
+      top.x + flagW,
+      top.y + flagH * 0.5 + wave * 0.6
+    );
+    ctx.lineTo(top.x, top.y + flagH + 1);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255,255,255,0.55)";
+    ctx.lineWidth = 0.8;
+    ctx.stroke();
+
+    // Floating broadcast tag
+    const tagTxt = `TARGET ${fmtGameDistYd(target.targetYd, state.units === "metric" ? 1 : 0)}`;
+    const tagX = Math.max(66, Math.min(w - 66, top.x));
+    const tagY = Math.max(22, Math.min(h - 22, top.y - 18));
+    drawCalloutPill(ctx, tagX, tagY, tagTxt, "#fbbf24");
+    ctx.restore();
   }
 
   function drawShotArc3D(ctx, projectFn, rec, t, isPrimary) {
@@ -1675,7 +2498,8 @@
     ctx.clearRect(0, 0, w, h);
 
     const visible = getVisibleShots();
-    if (visible.length === 0) return;
+    const gameTarget = getActiveGameTarget();
+    if (visible.length === 0 && !gameTarget) return;
 
     let maxZ = 40;
     let maxY = 12;
@@ -1685,6 +2509,9 @@
         maxZ = Math.max(maxZ, (m.total_m || m.carry_m) * 1.12);
         maxY = Math.max(maxY, m.apex_m * 1.28);
       }
+    }
+    if (gameTarget) {
+      maxZ = Math.max(maxZ, gameTarget.targetM * 1.25, (gameTarget.targetM + gameTarget.tolM) * 1.15);
     }
 
     const pad = { l: 38, r: 16, t: 16, b: 24 };
@@ -1724,6 +2551,61 @@
       ctx.fillText(val, px, h - 7);
     }
 
+    // Active Game Target Corridor & Pin Flag
+    if (gameTarget) {
+      const xNear = Math.max(pad.l, toX(Math.max(0, gameTarget.targetM - gameTarget.tolM)));
+      const xFar = Math.min(w - pad.r, toX(gameTarget.targetM + gameTarget.tolM));
+      const xPin = toX(gameTarget.targetM);
+
+      ctx.save();
+      ctx.fillStyle = "rgba(56, 229, 140, 0.14)";
+      ctx.fillRect(xNear, pad.t, Math.max(2, xFar - xNear), ph);
+
+      ctx.strokeStyle = "rgba(56, 229, 140, 0.5)";
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(xNear, pad.t);
+      ctx.lineTo(xNear, pad.t + ph);
+      ctx.moveTo(xFar, pad.t);
+      ctx.lineTo(xFar, pad.t + ph);
+      ctx.stroke();
+
+      // Center pin line
+      ctx.strokeStyle = "rgba(251, 191, 36, 0.72)";
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(xPin, pad.t);
+      ctx.lineTo(xPin, pad.t + ph);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Ground pin flag icon
+      const baseY = pad.t + ph;
+      const flagTopY = Math.max(pad.t + 12, baseY - 22);
+      ctx.strokeStyle = "#f8fafc";
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(xPin, baseY);
+      ctx.lineTo(xPin, flagTopY);
+      ctx.stroke();
+
+      ctx.fillStyle = "#f59e0b";
+      ctx.beginPath();
+      ctx.moveTo(xPin, flagTopY);
+      ctx.lineTo(xPin + 9, flagTopY + 3.5);
+      ctx.lineTo(xPin, flagTopY + 7);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = "#fde68a";
+      ctx.font = "700 9.5px ui-monospace, monospace";
+      ctx.textAlign = "center";
+      const lbl = fmtGameDistYd(gameTarget.targetYd, state.units === "metric" ? 1 : 0);
+      ctx.fillText(lbl, Math.max(pad.l + 22, Math.min(w - pad.r - 22, xPin)), pad.t + 9);
+      ctx.restore();
+    }
+
     // Trajectories
     const t = state.playback.t;
     for (const rec of visible) {
@@ -1758,6 +2640,8 @@
     if (primary?.flight) {
       const m = primary.flight.metrics;
       $("side-meta").textContent = `Apex ${fmtHeightShort(m.apex_m)} · Land ${m.landing_angle_deg.toFixed(1)}°`;
+    } else if (gameTarget) {
+      $("side-meta").textContent = `Target ${fmtGameDistYd(gameTarget.targetYd, state.units === "metric" ? 1 : 0)}`;
     }
   }
 
@@ -1767,7 +2651,8 @@
     ctx.clearRect(0, 0, w, h);
 
     const visible = getVisibleShots();
-    if (visible.length === 0) return;
+    const gameTarget = getActiveGameTarget();
+    if (visible.length === 0 && !gameTarget) return;
 
     let maxZ = 40;
     let maxAbsX = 12;
@@ -1777,6 +2662,10 @@
         maxZ = Math.max(maxZ, p.z_m * 1.12);
         maxAbsX = Math.max(maxAbsX, Math.abs(p.x_m) * 1.35);
       }
+    }
+    if (gameTarget) {
+      maxZ = Math.max(maxZ, gameTarget.targetM * 1.25, (gameTarget.targetM + gameTarget.tolM) * 1.15);
+      maxAbsX = Math.max(maxAbsX, gameTarget.tolM * 2.2);
     }
 
     const pad = { l: 38, r: 16, t: 14, b: 24 };
@@ -1815,6 +2704,71 @@
       ctx.textAlign = "center";
       const val = state.units === "imperial" ? `${(zm * YARDS_PER_METER).toFixed(0)}` : `${zm.toFixed(0)}`;
       ctx.fillText(val, px, h - 7);
+    }
+
+    // Active Game Target Tolerance Zone & Bullseye Pin
+    if (gameTarget) {
+      const pxPin = toX(gameTarget.targetM);
+      const rxTol = Math.max(3, (gameTarget.tolM / maxZ) * pw);
+      const ryTol = Math.max(3, (gameTarget.tolM / maxAbsX) * (ph * 0.46));
+      const rxBull = Math.max(2, (gameTarget.bullseyeM / maxZ) * pw);
+      const ryBull = Math.max(2, (gameTarget.bullseyeM / maxAbsX) * (ph * 0.46));
+
+      ctx.save();
+      if (gameTarget.checkOffline) {
+        // 2D Pin Radius ellipse
+        ctx.fillStyle = "rgba(56, 229, 140, 0.18)";
+        ctx.strokeStyle = "#38e58c";
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.ellipse(pxPin, cy, rxTol, ryTol, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        // Distance-only vertical tolerance band + faint reference circle
+        const xNear = Math.max(pad.l, toX(Math.max(0, gameTarget.targetM - gameTarget.tolM)));
+        const xFar = Math.min(w - pad.r, toX(gameTarget.targetM + gameTarget.tolM));
+        ctx.fillStyle = "rgba(56, 229, 140, 0.14)";
+        ctx.fillRect(xNear, pad.t, Math.max(2, xFar - xNear), ph);
+        ctx.strokeStyle = "rgba(56, 229, 140, 0.55)";
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(xNear, pad.t);
+        ctx.lineTo(xNear, pad.t + ph);
+        ctx.moveTo(xFar, pad.t);
+        ctx.lineTo(xFar, pad.t + ph);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.strokeStyle = "rgba(56, 229, 140, 0.45)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.ellipse(pxPin, cy, rxTol, ryTol, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // Gold Bullseye ring
+      ctx.fillStyle = "rgba(250, 204, 21, 0.28)";
+      ctx.strokeStyle = "#facc15";
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.ellipse(pxPin, cy, rxBull, ryBull, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Pin center dot
+      ctx.fillStyle = "#f8fafc";
+      ctx.beginPath();
+      ctx.arc(pxPin, cy, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = "#fde68a";
+      ctx.font = "700 9.5px ui-monospace, monospace";
+      ctx.textAlign = "center";
+      const lbl = fmtGameDistYd(gameTarget.targetYd, state.units === "metric" ? 1 : 0);
+      ctx.fillText(lbl, Math.max(pad.l + 22, Math.min(w - pad.r - 22, pxPin)), pad.t + 9);
+      ctx.restore();
     }
 
     const t = state.playback.t;
@@ -1856,6 +2810,8 @@
     if (primary?.flight) {
       const m = primary.flight.metrics;
       $("top-meta").textContent = `Offline ${fmtOffline(m.offline_m)}`;
+    } else if (gameTarget) {
+      $("top-meta").textContent = gameTarget.checkOffline ? "2D Pin Radius" : "Distance Band";
     }
   }
 
@@ -1946,6 +2902,7 @@
       }
       updateSandboxLabels();
       renderShotLists();
+      renderGameUI();
       updateUI();
     });
 
@@ -1955,6 +2912,24 @@
       $("btn-compare").classList.toggle("active", state.compareAll);
       updateUI();
     });
+
+    // Wedge Ladder Game Mode controls
+    $("btn-gamemode").addEventListener("click", async () => {
+      switchRightTab("game");
+      if (!state.game?.active) {
+        await startGame();
+      }
+    });
+    $("btn-game-start").addEventListener("click", () => startGame());
+    $("btn-game-skip").addEventListener("click", skipGameRung);
+    $("btn-game-end").addEventListener("click", endGame);
+    $("btn-game-score-shot").addEventListener("click", scoreSelectedShot);
+    $("btn-game-play-again").addEventListener("click", () => startGame());
+    $("btn-game-dismiss").addEventListener("click", () => {
+      if (state.game?.id) state.gameDismissedId = state.game.id;
+      renderGameUI();
+    });
+    $("game-toast").addEventListener("click", hideGameToast);
 
     // File upload
     $("shot-file-input").addEventListener("change", (e) => {
@@ -2081,13 +3056,7 @@
     $("right-tabs").addEventListener("click", (e) => {
       const btn = e.target.closest("button[data-tab]");
       if (!btn) return;
-      const tab = btn.dataset.tab;
-      for (const b of $("right-tabs").querySelectorAll("button")) {
-        b.classList.toggle("active", b === btn);
-      }
-      for (const pane of document.querySelectorAll(".tab-pane")) {
-        pane.classList.toggle("active", pane.id === `tab-${tab}`);
-      }
+      switchRightTab(btn.dataset.tab);
     });
 
     // Sandbox sliders (live backend RK4 re-simulation)
@@ -2110,6 +3079,7 @@
           await resimulateShot(rec);
           state.playback.t = getShotEndTime(rec);
           renderShotLists();
+          updateGameActionButtons();
           updateUI();
         }, 40);
       });
@@ -2125,6 +3095,7 @@
       await resimulateShot(rec);
       restartPlayback();
       renderShotLists();
+      updateGameActionButtons();
     });
 
     // Environment & Sign Calibration controls
@@ -2312,7 +3283,7 @@
 
     // Keyboard shortcuts
     window.addEventListener("keydown", (e) => {
-      if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
+      if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.tagName === "SELECT") return;
       if (e.code === "Space") {
         e.preventDefault();
         togglePlayback();

@@ -209,6 +209,41 @@ body {
   color: #fff;
 }
 
+/* Topbar Wedge Ladder Game Button */
+.btn-game {
+  border-color: rgba(245, 158, 11, 0.55);
+  background: rgba(245, 158, 11, 0.14);
+  color: #fbbf24;
+  font-weight: 600;
+}
+
+.btn-game:hover {
+  border-color: rgba(251, 191, 36, 0.8);
+  background: rgba(245, 158, 11, 0.24);
+  color: #fde68a;
+}
+
+.btn-game.active {
+  border-color: #fbbf24;
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.34), rgba(217, 119, 6, 0.28));
+  color: #fffbeb;
+  box-shadow: 0 0 14px rgba(245, 158, 11, 0.26);
+}
+
+.game-btn-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #fbbf24;
+  box-shadow: 0 0 8px rgba(251, 191, 36, 0.85);
+}
+
+.btn-game.active .game-btn-dot {
+  background: var(--accent);
+  box-shadow: 0 0 8px var(--accent);
+  animation: pulse-dot 1.6s ease-in-out infinite;
+}
+
 /* R10 Bluetooth Connect Popover */
 .ble-menu-wrap {
   position: relative;
@@ -869,7 +904,7 @@ body {
 /* Right Sidebar */
 .tabs {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   border-bottom: 1px solid var(--border);
   background: #0b111a;
 }
@@ -878,11 +913,25 @@ body {
   border: none;
   background: transparent;
   color: var(--muted);
-  padding: 10px 6px;
-  font-size: 12px;
+  padding: 10px 4px;
+  font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
   border-bottom: 2px solid transparent;
+  position: relative;
+  white-space: nowrap;
+}
+
+.tabs button.game-running::after {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #fbbf24;
+  box-shadow: 0 0 6px #fbbf24;
+  margin-left: 4px;
+  vertical-align: middle;
 }
 
 .tabs button.active {
@@ -1091,6 +1140,682 @@ body {
   margin-top: 14px;
   display: flex;
   justify-content: flex-end;
+}
+
+/* ==========================================================================
+   Wedge Pitching / Chipping Ladder Game — On-Canvas HUD, Toast & Complete
+   ========================================================================== */
+.game-hud {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  display: grid;
+  grid-template-columns: auto auto auto;
+  align-items: center;
+  gap: 14px;
+  padding: 7px 16px;
+  border-radius: 12px;
+  background: rgba(8, 13, 22, 0.86);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45), 0 0 18px rgba(245, 158, 11, 0.14);
+  pointer-events: none;
+  max-width: calc(100% - 24px);
+}
+
+.game-hud-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.game-hud-left {
+  align-items: flex-start;
+}
+
+.game-hud-right {
+  align-items: flex-end;
+}
+
+.game-hud-center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 0 12px;
+  border-left: 1px solid rgba(148, 163, 184, 0.22);
+  border-right: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.game-hud-rung {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #fbbf24;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+}
+
+.game-hud-window {
+  font-size: 10.5px;
+  color: #cbd5e1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.game-hud-label {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--muted);
+}
+
+.game-hud-target {
+  font-size: 22px;
+  line-height: 1.08;
+  font-weight: 800;
+  color: #fff;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 0 14px rgba(251, 191, 36, 0.35);
+  white-space: nowrap;
+}
+
+.game-hud-streak {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(56, 229, 140, 0.14);
+  border: 1px solid rgba(56, 229, 140, 0.35);
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.game-hud-streak.cold {
+  background: rgba(148, 163, 184, 0.12);
+  border-color: rgba(148, 163, 184, 0.25);
+  color: var(--muted);
+}
+
+.game-hud-points {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #fde68a;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Shot Result Toast */
+.game-toast {
+  position: absolute;
+  top: 76px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 25;
+  min-width: 240px;
+  max-width: min(440px, calc(100% - 28px));
+  padding: 9px 14px;
+  border-radius: 10px;
+  background: rgba(8, 13, 22, 0.92);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(56, 229, 140, 0.6);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.52);
+  cursor: pointer;
+  animation: game-toast-in 0.26s cubic-bezier(0.2, 0.9, 0.25, 1) forwards;
+}
+
+.game-toast.toast-hit {
+  border-color: rgba(56, 229, 140, 0.72);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.52), 0 0 20px rgba(56, 229, 140, 0.22);
+}
+
+.game-toast.toast-bullseye {
+  border-color: rgba(250, 204, 21, 0.85);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.55), 0 0 24px rgba(250, 204, 21, 0.28);
+}
+
+.game-toast.toast-miss {
+  border-color: rgba(245, 158, 11, 0.7);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.52), 0 0 18px rgba(245, 158, 11, 0.16);
+}
+
+@keyframes game-toast-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -10px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+.game-toast-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 3px;
+}
+
+.game-toast-badge {
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: var(--accent);
+}
+
+.game-toast.toast-bullseye .game-toast-badge {
+  color: #facc15;
+}
+
+.game-toast.toast-miss .game-toast-badge {
+  color: #fbbf24;
+}
+
+.game-toast-pts {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 700;
+  color: #fde68a;
+}
+
+.game-toast-detail {
+  font-size: 11.5px;
+  color: #e2e8f0;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Ladder Complete Celebration Overlay */
+.game-complete-banner {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 30;
+  width: min(360px, calc(100% - 28px));
+  padding: 18px 20px;
+  border-radius: 14px;
+  background: rgba(9, 15, 25, 0.94);
+  backdrop-filter: blur(14px);
+  border: 1px solid rgba(251, 191, 36, 0.65);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.68), 0 0 32px rgba(245, 158, 11, 0.2);
+  text-align: center;
+  animation: game-banner-in 0.28s cubic-bezier(0.2, 0.9, 0.25, 1) forwards;
+}
+
+@keyframes game-banner-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -46%) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+.gc-eyebrow {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  color: #fbbf24;
+  text-transform: uppercase;
+  margin-bottom: 4px;
+}
+
+.gc-score-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.gc-score {
+  font-size: 36px;
+  font-weight: 800;
+  line-height: 1;
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 0 18px rgba(56, 229, 140, 0.3);
+}
+
+.gc-score-unit {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+}
+
+.gc-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 7px;
+  margin-bottom: 14px;
+}
+
+.gc-stat {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.gc-stat span {
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+.gc-stat strong {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #f8fafc;
+  font-variant-numeric: tabular-nums;
+}
+
+.gc-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+}
+
+.gc-actions .btn-game-primary {
+  flex: 1;
+}
+
+/* ==========================================================================
+   Right Sidebar Game Tab
+   ========================================================================== */
+.game-setup-card {
+  background: var(--panel-alt);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 11px;
+}
+
+.game-card-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #fde68a;
+  margin-bottom: 9px;
+}
+
+.game-card-title .badge.status-playing {
+  background: rgba(56, 229, 140, 0.16);
+  color: var(--accent);
+  border: 1px solid rgba(56, 229, 140, 0.35);
+}
+
+.game-card-title .badge.status-completed {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.4);
+}
+
+.game-form-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+  margin-bottom: 8px;
+}
+
+.form-field,
+.form-field-full {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.form-field-full {
+  margin-bottom: 8px;
+}
+
+.form-field label,
+.form-field-full label {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.num-input {
+  width: 100%;
+  background: #0a1019;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 6px 8px;
+  font-size: 12px;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.num-input:focus,
+.select-input:focus {
+  outline: none;
+  border-color: rgba(251, 191, 36, 0.65);
+}
+
+.game-check-row {
+  margin: 4px 0 10px;
+  font-size: 11.5px;
+  color: #cbd5e1;
+}
+
+.game-error {
+  margin-bottom: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(248, 113, 113, 0.14);
+  border: 1px solid rgba(248, 113, 113, 0.4);
+  color: #fca5a5;
+  font-size: 11px;
+}
+
+.game-btn-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.game-btn-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.btn-game-primary {
+  border-color: rgba(251, 191, 36, 0.65);
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.28), rgba(217, 119, 6, 0.22));
+  color: #fef3c7;
+  font-weight: 700;
+  padding: 7px 11px;
+}
+
+.btn-game-primary:hover:not(:disabled) {
+  border-color: #fbbf24;
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.42), rgba(217, 119, 6, 0.34));
+  color: #fff;
+}
+
+.btn-game-score {
+  border-color: rgba(56, 229, 140, 0.45);
+  background: rgba(56, 229, 140, 0.12);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.btn-game-score:hover:not(:disabled) {
+  background: rgba(56, 229, 140, 0.22);
+}
+
+.btn-pill:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+/* Live Stats Grid */
+.game-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin-bottom: 7px;
+}
+
+.gs-tile {
+  background: var(--panel-alt);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.gs-tile.accent {
+  border-color: rgba(56, 229, 140, 0.38);
+  background: rgba(56, 229, 140, 0.08);
+}
+
+.gs-tile.gold {
+  border-color: rgba(245, 158, 11, 0.4);
+  background: rgba(245, 158, 11, 0.08);
+}
+
+.gs-label {
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+.gs-val {
+  font-size: 13.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #f8fafc;
+}
+
+.gs-bias-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.gs-bias-bar strong {
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.game-heading-meta {
+  float: right;
+  font-weight: 500;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
+/* Rung Ladder List */
+.game-rungs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.rung-row {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.02);
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.rung-row.rung-active {
+  border-color: rgba(251, 191, 36, 0.72);
+  background: rgba(245, 158, 11, 0.12);
+  box-shadow: inset 3px 0 0 #fbbf24;
+}
+
+.rung-row.rung-cleared {
+  border-color: rgba(56, 229, 140, 0.35);
+  background: rgba(56, 229, 140, 0.06);
+}
+
+.rung-row.rung-missed {
+  border-color: rgba(248, 113, 113, 0.32);
+  background: rgba(248, 113, 113, 0.05);
+}
+
+.rung-row.rung-skipped {
+  opacity: 0.65;
+}
+
+.rung-num {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--muted);
+  text-align: center;
+}
+
+.rung-row.rung-active .rung-num {
+  color: #fbbf24;
+}
+
+.rung-main {
+  min-width: 0;
+}
+
+.rung-target-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.rung-dist {
+  font-size: 13px;
+  font-weight: 700;
+  color: #f8fafc;
+  font-variant-numeric: tabular-nums;
+}
+
+.rung-sub {
+  font-size: 10.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rung-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+}
+
+.rung-badge {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(148, 163, 184, 0.15);
+  color: var(--muted);
+}
+
+.rung-badge.active {
+  background: rgba(245, 158, 11, 0.25);
+  color: #fde68a;
+}
+
+.rung-badge.cleared {
+  background: rgba(56, 229, 140, 0.2);
+  color: var(--accent);
+}
+
+.rung-badge.missed {
+  background: rgba(248, 113, 113, 0.2);
+  color: #fca5a5;
+}
+
+.rung-badge.skipped {
+  background: rgba(148, 163, 184, 0.16);
+  color: #94a3b8;
+}
+
+.rung-pts {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: #fde68a;
+}
+
+/* Recent Ladders History */
+.game-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.history-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.02);
+  font-size: 11px;
+}
+
+.history-title {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.history-sub {
+  font-size: 10px;
+  color: var(--muted);
+  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.history-score {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 700;
+  color: #fbbf24;
+  white-space: nowrap;
+}
+
+@media (max-width: 720px) {
+  .game-hud {
+    top: 48px;
+    gap: 9px;
+    padding: 6px 11px;
+  }
+  .game-hud-center {
+    padding: 0 8px;
+  }
+  .game-hud-target {
+    font-size: 18px;
+  }
+  .game-toast {
+    top: 106px;
+  }
 }
 
 @media (max-width: 1140px) {

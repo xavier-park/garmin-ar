@@ -4,6 +4,7 @@
   const YARDS_PER_METER = 1.0936132983377078;
   const FEET_PER_METER = 3.280839895013123;
   const MPH_PER_MPS = 2.2369362920544025;
+  const MAX_RETAINED_SHOTS = 25;
 
   const PALETTE = [
     "#38e58c", // emerald broadcast green
@@ -50,6 +51,7 @@
       tracker: new window.R10CV.GolfBallTracker(),
     },
     knownServerShotCount: 0,
+    knownServerShotSeq: 0,
     env: {
       altitude_m: 0,
       temperature_c: 20,
@@ -480,6 +482,69 @@
       $("hud-points").textContent = `${Math.round(stats.total_points ?? 0)} pts`;
     } else {
       hud.classList.add("hidden");
+    }
+
+    // Persistent Last-Shot Distance & Miss Readout (on Canvas HUD + Game Tab Card)
+    const lr = g && (isPlaying || isCompleted) ? g.last_result : null;
+    const hudLast = $("hud-last-shot");
+    const lastCard = $("game-last-card");
+    if (lr && lr.actual_yd != null && lr.target_yd != null) {
+      const cfg = g.config || {};
+      const tolYd = Math.max(0.5, Number(cfg.tolerance_yd ?? 3.0));
+      const errYd = Number(lr.error_yd ?? lr.actual_yd - lr.target_yd);
+      const absErrYd = Math.abs(errYd);
+      const stateClass = lr.bullseye ? "is-bullseye" : lr.hit ? "is-hit" : "is-miss";
+
+      const actualText = fmtGameDistYd(lr.actual_yd, 1);
+      const targetText = fmtGameDistYd(lr.target_yd, state.units === "metric" ? 1 : 0);
+      const errDistText = fmtGameDistYd(absErrYd, 1);
+      const offVal = Number(lr.offline_yd ?? 0);
+      const offDir = Math.abs(offVal) < 0.05 ? "Center" : offVal > 0 ? "R" : "L";
+      const offText =
+        Math.abs(offVal) < 0.05
+          ? "Center"
+          : `${fmtGameDistYd(Math.abs(offVal), 1)} ${offDir}`;
+      const proxText = fmtGameProx(lr.proximity_yd, lr.proximity_ft);
+
+      let missText;
+      if (absErrYd < 0.1) {
+        missText = lr.bullseye ? "★ DEAD ON" : "✓ ON TARGET";
+      } else if (lr.hit) {
+        const dirWord = errYd < 0 ? "SHORT" : "LONG";
+        missText = `${lr.bullseye ? "★" : "✓"} ${errDistText} ${dirWord}`;
+      } else {
+        missText = errYd < 0 ? `▼ ${errDistText} SHORT` : `▲ ${errDistText} LONG`;
+      }
+
+      // Position tolerance zone and shot marker on the Short <-> Target <-> Long meter
+      const maxSpanYd = Math.max(tolYd * 3.5, Math.min(25, Math.max(10, absErrYd * 1.15)));
+      const zoneHalfPct = Math.min(45, (tolYd / maxSpanYd) * 50);
+      const markerPct = Math.max(3, Math.min(97, 50 + (errYd / maxSpanYd) * 50));
+
+      hudLast.classList.remove("hidden", "is-hit", "is-bullseye", "is-miss");
+      hudLast.classList.add(stateClass);
+      $("hud-last-actual").textContent = `${actualText} / ${targetText}`;
+      $("hud-last-miss").textContent = missText;
+      $("hud-last-meta").textContent = `${offText} · ${proxText}`;
+      $("hud-mm-zone").style.left = `${50 - zoneHalfPct}%`;
+      $("hud-mm-zone").style.width = `${zoneHalfPct * 2}%`;
+      $("hud-mm-marker").style.left = `${markerPct}%`;
+
+      lastCard.classList.remove("hidden", "is-hit", "is-bullseye", "is-miss");
+      lastCard.classList.add(stateClass);
+      const metricLbl = cfg.metric === "total" ? "TOTAL" : "CARRY";
+      $("gl-eyebrow").textContent = `LAST ${metricLbl} VS ${targetText.toUpperCase()} TARGET`;
+      $("gl-pts").textContent = `+${Math.round(lr.points ?? 0)} pts`;
+      $("gl-actual").textContent = actualText;
+      $("gl-delta").textContent = missText;
+      $("gl-mm-zone").style.left = `${50 - zoneHalfPct}%`;
+      $("gl-mm-zone").style.width = `${zoneHalfPct * 2}%`;
+      $("gl-mm-marker").style.left = `${markerPct}%`;
+      $("gl-offline").textContent = `Offline: ${offText}`;
+      $("gl-prox").textContent = `Pin: ${proxText}`;
+    } else {
+      hudLast.classList.add("hidden");
+      lastCard.classList.add("hidden");
     }
 
     // Live Stats Section
@@ -1041,6 +1106,9 @@
       await resimulateShot(prepared);
     }
     state.shots.unshift(prepared);
+    if (state.shots.length > MAX_RETAINED_SHOTS) {
+      state.shots.length = MAX_RETAINED_SHOTS;
+    }
     state.knownServerShotCount = Math.max(state.knownServerShotCount, state.shots.length);
     renderShotLists();
     selectShot(prepared.id, true);
@@ -1095,12 +1163,21 @@
             }
           }
         }
-        if (typeof h.shot_count === "number" && h.shot_count > state.knownServerShotCount) {
+        const hasNewById =
+          typeof h.latest_shot_id === "string" &&
+          !state.shots.some((existing) => existing.id === h.latest_shot_id);
+        const hasNewBySeq =
+          typeof h.shot_seq === "number" && h.shot_seq > state.knownServerShotSeq;
+        const hasNewByCount =
+          typeof h.shot_count === "number" && h.shot_count > state.knownServerShotCount;
+
+        if (hasNewById || hasNewBySeq || hasNewByCount) {
           const sRes = await fetch("/api/shots", { cache: "no-store" });
           if (!sRes.ok) return;
           const sData = await sRes.json();
           const serverShots = sData.shots || [];
           state.knownServerShotCount = serverShots.length;
+          if (typeof h.shot_seq === "number") state.knownServerShotSeq = h.shot_seq;
           // Ingest any brand-new shots (newest first, preserving order)
           const newestMissing = serverShots.filter(
             (s) => !state.shots.some((existing) => existing.id === s.id)
@@ -1122,8 +1199,9 @@
     const res = await fetch("/api/shots");
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
-    state.shots = prepareRecords(data.shots || [], 0, true);
+    state.shots = prepareRecords((data.shots || []).slice(0, MAX_RETAINED_SHOTS), 0, true);
     state.knownServerShotCount = state.shots.length;
+    state.knownServerShotSeq = state.shots.length;
     state.presets = prepareRecords(data.presets || [], state.shots.length, false);
     if (data.ble) applyBleState(data.ble);
     if (data.live) updateLiveStatus(data.live);
@@ -2405,13 +2483,20 @@
         ctx.stroke();
 
         if (isPrimary) {
-          drawCalloutPill(
-            ctx,
-            lp.x,
-            lp.y - 18,
-            `${fmtDist(m.carry_m, 1)} · ${fmtOffline(m.offline_m)}`,
-            color
-          );
+          let calloutText = `${fmtDist(m.carry_m, 1)} · ${fmtOffline(m.offline_m)}`;
+          let calloutColor = color;
+          const lr = state.game?.active ? state.game.last_result : null;
+          if (lr && (lr.shot_id === rec.id || lr.shot_id === rec.shot?.shot_id)) {
+            const errYd = Number(lr.error_yd ?? 0);
+            const absErr = fmtGameDistYd(Math.abs(errYd), 1);
+            const missTag =
+              Math.abs(errYd) < 0.1
+                ? "ON TARGET"
+                : `${absErr} ${errYd < 0 ? "SHORT" : "LONG"}`;
+            calloutText = `${fmtGameDistYd(lr.actual_yd, 1)} · ${lr.hit ? "✓ " : ""}${missTag}`;
+            calloutColor = lr.bullseye ? "#fde047" : lr.hit ? "#38e58c" : "#f87171";
+          }
+          drawCalloutPill(ctx, lp.x, lp.y - 18, calloutText, calloutColor);
         }
         ctx.restore();
       }

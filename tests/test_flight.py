@@ -4,9 +4,13 @@ from pathlib import Path
 from r10.cli import main as cli_main
 from r10.flight import YARDS_PER_METER, Environment, simulate_shot
 from r10.tracer import (
+    MAX_RETAINED_SHOTS,
+    RECENT_SHOTS_FILENAME,
     CaptureWatcher,
     LiveBroker,
     TracerApp,
+    compact_captures,
+    discover_known_devices,
     load_shots_from_file,
     load_shots_from_paths,
     parse_uploaded_text,
@@ -282,3 +286,101 @@ def test_shot_session_auto_wakes_from_standby():
     # Should yield ACK + wake request chunks and increment counter
     assert len(chunks) >= 2
     assert session.counter == len(session.requests) + 1
+
+
+def test_shot_retention_caps_at_25_in_memory_and_on_disk(tmp_path: Path):
+    recent_file = tmp_path / "captures" / RECENT_SHOTS_FILENAME
+    broker = LiveBroker(mode="live")
+    app = TracerApp([], broker=broker, recent_shots_path=recent_file)
+    assert app.max_shots == MAX_RETAINED_SHOTS == 25
+
+    for i in range(32):
+        broker.handle_r10_event(
+            {
+                "t_ms": float(i * 100),
+                "shot": {
+                    "shot_id": 1000 + i,
+                    "ball": {
+                        "speed_mps": 30.0 + (i % 5),
+                        "launch_angle_deg": 28.0,
+                        "launch_direction_deg": 0.0,
+                        "total_spin_rpm": 5500.0,
+                        "spin_axis_deg": 0.0,
+                    },
+                },
+            },
+            source="live",
+            app=app,
+        )
+
+    assert len(app.initial_traced) == 25
+    # Newest shot (#1031) is first; oldest retained is #1007
+    assert app.initial_traced[0]["shot"]["shot_id"] == 1031
+    assert app.initial_traced[-1]["shot"]["shot_id"] == 1007
+
+    # Health reports monotonic shot_seq & latest_shot_id even at cap
+    st, _, raw = app.handle_get("/api/health")
+    assert st == 200
+    health = json.loads(raw.decode("utf-8"))
+    assert health["shot_count"] == 25
+    assert health["shot_seq"] == 32
+    assert health["latest_shot_id"] == app.initial_traced[0]["id"]
+
+    # Disk persistence strictly contains the last 25 shots
+    saved = json.loads(recent_file.read_text(encoding="utf-8"))
+    assert len(saved) == 25
+    assert saved[0]["shot"]["shot_id"] == 1031
+    assert saved[-1]["shot"]["shot_id"] == 1007
+
+
+def test_compact_captures_prunes_old_files_and_preserves_device(tmp_path: Path):
+    cap_dir = tmp_path / "captures"
+    cap_dir.mkdir()
+    device_cache = tmp_path / "known_devices.json"
+
+    # Old .jsonl with device header (0 shots) + 30 .shot.json shots across two files
+    (cap_dir / "20261210T000000Z.jsonl").write_text(
+        json.dumps({"kind": "start", "address": "R10-SAVED-UUID", "name": "Approach R10"}) + "\n",
+        encoding="utf-8",
+    )
+    batch1 = [
+        {
+            "shot": {
+                "shot_id": i,
+                "ball": {
+                    "speed_mps": 28.0,
+                    "launch_angle_deg": 30.0,
+                    "total_spin_rpm": 6000.0,
+                },
+            }
+        }
+        for i in range(1, 16)
+    ]
+    batch2 = [
+        {
+            "shot": {
+                "shot_id": i,
+                "ball": {
+                    "speed_mps": 32.0,
+                    "launch_angle_deg": 28.0,
+                    "total_spin_rpm": 5800.0,
+                },
+            }
+        }
+        for i in range(16, 31)
+    ]
+    (cap_dir / "20261211T000000Z.shot.json").write_text(json.dumps(batch1), encoding="utf-8")
+    (cap_dir / "20261212T000000Z.shot.json").write_text(json.dumps(batch2), encoding="utf-8")
+
+    kept = compact_captures(cap_dir, max_shots=25, device_cache_path=device_cache)
+    assert len(kept) == 25
+    assert kept[0]["shot"]["shot_id"] == 30
+    assert kept[-1]["shot"]["shot_id"] == 6
+
+    # Only recent_shots.json remains in captures/
+    remaining = [p.name for p in cap_dir.iterdir()]
+    assert remaining == [RECENT_SHOTS_FILENAME]
+
+    # R10 device address was preserved in cache
+    devices = discover_known_devices(tmp_path, cache_path=device_cache)
+    assert any(d["address"] == "R10-SAVED-UUID" for d in devices)

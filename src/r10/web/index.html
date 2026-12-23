@@ -132,17 +132,40 @@
 
           <!-- Broadcast Wedge Ladder Target HUD -->
           <div class="game-hud hidden" id="game-hud" aria-live="polite">
-            <div class="game-hud-col game-hud-left">
-              <span class="game-hud-rung" id="hud-rung">RUNG 1 / 9</span>
-              <span class="game-hud-window" id="hud-window">±3 yd window</span>
+            <div class="game-hud-top">
+              <div class="game-hud-col game-hud-left">
+                <span class="game-hud-rung" id="hud-rung">RUNG 1 / 9</span>
+                <span class="game-hud-window" id="hud-window">±3 yd window</span>
+              </div>
+              <div class="game-hud-center">
+                <span class="game-hud-label">TARGET</span>
+                <span class="game-hud-target" id="hud-target">42 yd</span>
+              </div>
+              <div class="game-hud-col game-hud-right">
+                <span class="game-hud-streak" id="hud-streak">0 STREAK</span>
+                <span class="game-hud-points" id="hud-points">0 pts</span>
+              </div>
             </div>
-            <div class="game-hud-center">
-              <span class="game-hud-label">TARGET</span>
-              <span class="game-hud-target" id="hud-target">42 yd</span>
-            </div>
-            <div class="game-hud-col game-hud-right">
-              <span class="game-hud-streak" id="hud-streak">0 STREAK</span>
-              <span class="game-hud-points" id="hud-points">0 pts</span>
+
+            <!-- Persistent Last-Shot Distance & Miss Strip -->
+            <div class="game-hud-last hidden" id="hud-last-shot">
+              <div class="hud-last-row">
+                <div class="hud-last-dist">
+                  <span class="hud-last-k">LAST SHOT</span>
+                  <strong class="hud-last-v" id="hud-last-actual">—</strong>
+                </div>
+                <div class="hud-last-miss" id="hud-last-miss">—</div>
+                <div class="hud-last-meta" id="hud-last-meta">—</div>
+              </div>
+              <div class="miss-meter hud-miss-meter" aria-hidden="true">
+                <span class="mm-end">SHORT</span>
+                <div class="mm-track">
+                  <div class="mm-zone" id="hud-mm-zone"></div>
+                  <div class="mm-pin"></div>
+                  <div class="mm-marker" id="hud-mm-marker"></div>
+                </div>
+                <span class="mm-end">LONG</span>
+              </div>
             </div>
           </div>
 
@@ -321,6 +344,37 @@
 
         <!-- Tab 2: Wedge Pitching/Chipping Ladder Game -->
         <div class="tab-pane" id="tab-game">
+          <!-- Prominent Persistent Last-Shot Result & Miss Card -->
+          <div id="game-last-card" class="game-last-card hidden">
+            <div class="gl-head">
+              <span class="gl-eyebrow" id="gl-eyebrow">LAST SHOT VS 42 YD TARGET</span>
+              <span class="gl-pts" id="gl-pts">+0 pts</span>
+            </div>
+            <div class="gl-hero">
+              <div class="gl-col">
+                <span class="gl-sub">DISTANCE</span>
+                <strong class="gl-actual" id="gl-actual">—</strong>
+              </div>
+              <div class="gl-col gl-col-right">
+                <span class="gl-sub">MISS / DELTA</span>
+                <strong class="gl-delta" id="gl-delta">—</strong>
+              </div>
+            </div>
+            <div class="miss-meter gl-miss-meter">
+              <span class="mm-end">SHORT</span>
+              <div class="mm-track">
+                <div class="mm-zone" id="gl-mm-zone"></div>
+                <div class="mm-pin"></div>
+                <div class="mm-marker" id="gl-mm-marker"></div>
+              </div>
+              <span class="mm-end">LONG</span>
+            </div>
+            <div class="gl-footer">
+              <span id="gl-offline">Offline: —</span>
+              <span id="gl-prox">Pin: —</span>
+            </div>
+          </div>
+
           <div class="game-setup-card">
             <div class="game-card-title">
               <span>Pitching / Chipping Ladder</span>

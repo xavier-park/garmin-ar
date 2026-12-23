@@ -122,7 +122,11 @@ def main(argv=None):
         elif args.command == "trace":
             if args.watch and args.live:
                 raise ValueError("--watch and --live cannot be combined")
-            shots = load_shots_from_paths(args.files) if args.files else discover_default_shots()
+            if args.files:
+                shots = load_shots_from_paths(args.files)
+            else:
+                should_compact = not (args.summary or args.json or args.watch)
+                shots = discover_default_shots(compact=should_compact)
             if args.summary:
                 print(format_summary_table([trace_record(s) for s in shots]))
             elif args.json:

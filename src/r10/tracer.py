@@ -26,6 +26,9 @@ from .ladder import LadderManager
 from .session import Decoder
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
+MAX_RETAINED_SHOTS = 25
+RECENT_SHOTS_FILENAME = "recent_shots.json"
+KNOWN_DEVICES_PATH = Path.home() / ".cache" / "r10-lab" / "known_devices.json"
 
 PRESET_SHOTS: list[dict[str, Any]] = [
     {
@@ -130,6 +133,23 @@ def _normalize_shot_item(
 ) -> dict[str, Any] | None:
     if not isinstance(item, dict):
         return None
+
+    # Preserve already-normalized records stored in captures/recent_shots.json
+    if (
+        isinstance(item.get("id"), str)
+        and isinstance(item.get("label"), str)
+        and isinstance(item.get("shot"), dict)
+        and isinstance(item["shot"].get("ball"), dict)
+    ):
+        return {
+            "id": item["id"],
+            "label": item["label"],
+            "source": str(item.get("source") or source),
+            "source_kind": str(item.get("source_kind") or source_kind),
+            "t_ms": item.get("t_ms"),
+            "shot": item["shot"],
+        }
+
     if "shot" in item and isinstance(item["shot"], dict):
         shot_obj = item["shot"]
         t_ms = item.get("t_ms")
@@ -248,15 +268,208 @@ def load_shots_from_paths(paths: list[Path]) -> list[dict[str, Any]]:
     return records
 
 
-def discover_default_shots(base_dir: Path | None = None) -> list[dict[str, Any]]:
-    """Discover shots in captures/ and examples/ under base_dir."""
+def _strip_flight(record: dict[str, Any]) -> dict[str, Any]:
+    """Return a compact, persistable shot record without recomputable flight points."""
+    return {
+        "id": record["id"],
+        "label": record["label"],
+        "source": record.get("source", ""),
+        "source_kind": record.get("source_kind", "capture"),
+        "t_ms": record.get("t_ms"),
+        "shot": record["shot"],
+    }
+
+
+def save_recent_shots(
+    path: Path,
+    records: list[dict[str, Any]],
+    *,
+    max_shots: int = MAX_RETAINED_SHOTS,
+) -> list[dict[str, Any]]:
+    """Atomically persist only the newest `max_shots` shot records to JSON."""
+    trimmed = [_strip_flight(rec) for rec in records[:max_shots]]
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(trimmed, indent=2), encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        pass
+    return trimmed
+
+
+def _load_cached_devices(cache_path: Path = KNOWN_DEVICES_PATH) -> list[dict[str, Any]]:
+    try:
+        if not cache_path.is_file():
+            return []
+        raw = json.loads(cache_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(raw, list):
+        return []
+    return [d for d in raw if isinstance(d, dict) and d.get("address")]
+
+
+def _save_cached_devices(
+    devices: list[dict[str, Any]], cache_path: Path = KNOWN_DEVICES_PATH
+) -> None:
+    seen: dict[str, dict[str, Any]] = {}
+    for dev in devices:
+        addr = str(dev.get("address") or "").strip()
+        if not addr or addr in seen:
+            continue
+        seen[addr] = {
+            "address": addr,
+            "name": str(dev.get("name") or "Approach R10"),
+            "rssi": None,
+            "is_r10": bool(dev.get("is_r10", True)),
+            "saved": True,
+        }
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cache_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(list(seen.values()), indent=2), encoding="utf-8")
+        tmp.replace(cache_path)
+    except OSError:
+        pass
+
+
+def _collect_newest_shots_from_dir(
+    captures_dir: Path, *, max_shots: int = MAX_RETAINED_SHOTS
+) -> list[dict[str, Any]]:
+    """Collect up to `max_shots` most recent shots from captures_dir (newest first)."""
+    if not captures_dir.is_dir():
+        return []
+
+    recent_file = captures_dir / RECENT_SHOTS_FILENAME
+    raw_files = sorted(
+        [
+            p
+            for p in list(captures_dir.glob("*.jsonl")) + list(captures_dir.glob("*.json"))
+            if p.name != RECENT_SHOTS_FILENAME
+        ],
+        key=lambda p: (p.name, p.stat().st_mtime),
+        reverse=True,
+    )
+
+    records: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    seen_capture_keys: set[tuple[str, Any]] = set()
+
+    def _add(rec: dict[str, Any], stem: str) -> None:
+        if len(records) >= max_shots:
+            return
+        rec_id = str(rec.get("id") or "")
+        shot_id = rec["shot"].get("shot_id")
+        dedup_key = (stem, shot_id)
+        if rec_id and rec_id in seen_ids:
+            return
+        if shot_id is not None and dedup_key in seen_capture_keys:
+            return
+        if rec_id:
+            seen_ids.add(rec_id)
+        if shot_id is not None:
+            seen_capture_keys.add(dedup_key)
+        records.append(rec)
+
+    # First read any raw .jsonl/.shot.json files newest-first (and newest shot first inside each)
+    for file_path in raw_files:
+        if len(records) >= max_shots:
+            break
+        stem = file_path.name
+        for suffix in (".shot.json", ".jsonl", ".json"):
+            if stem.endswith(suffix):
+                stem = stem[: -len(suffix)]
+                break
+        try:
+            loaded = load_shots_from_file(file_path)
+        except ValueError:
+            continue
+        for rec in reversed(loaded):
+            _add(rec, stem)
+            if len(records) >= max_shots:
+                break
+
+    # Then backfill from rolling recent_shots.json (already stored newest-first)
+    if len(records) < max_shots and recent_file.is_file():
+        try:
+            loaded_recent = load_shots_from_file(recent_file)
+        except ValueError:
+            loaded_recent = []
+        for rec in loaded_recent:
+            src_name = Path(str(rec.get("source") or "")).name
+            stem = src_name
+            for suffix in (".shot.json", ".jsonl", ".json"):
+                if stem.endswith(suffix):
+                    stem = stem[: -len(suffix)]
+                    break
+            _add(rec, stem)
+            if len(records) >= max_shots:
+                break
+
+    return records[:max_shots]
+
+
+def compact_captures(
+    captures_dir: Path,
+    *,
+    max_shots: int = MAX_RETAINED_SHOTS,
+    keep_files: set[Path] | None = None,
+    device_cache_path: Path | None = KNOWN_DEVICES_PATH,
+) -> list[dict[str, Any]]:
+    """Compact captures_dir down to at most `max_shots` in recent_shots.json and prune old files."""
+    if not captures_dir.is_dir():
+        return []
+
+    # Preserve known R10 BLE addresses before pruning old .jsonl headers
+    if device_cache_path is not None:
+        discovered = discover_known_devices(captures_dir.parent, cache_path=device_cache_path)
+        if discovered:
+            _save_cached_devices(discovered, cache_path=device_cache_path)
+
+    newest = _collect_newest_shots_from_dir(captures_dir, max_shots=max_shots)
+    recent_file = captures_dir / RECENT_SHOTS_FILENAME
+    if newest:
+        save_recent_shots(recent_file, newest, max_shots=max_shots)
+
+    protected = {p.resolve() for p in (keep_files or set())}
+    protected.add(recent_file.resolve())
+
+    for old_file in list(captures_dir.glob("*.jsonl")) + list(captures_dir.glob("*.json")):
+        if old_file.resolve() in protected:
+            continue
+        try:
+            old_file.unlink()
+        except OSError:
+            pass
+
+    return newest
+
+
+def discover_default_shots(
+    base_dir: Path | None = None,
+    *,
+    max_shots: int = MAX_RETAINED_SHOTS,
+    compact: bool = False,
+) -> list[dict[str, Any]]:
+    """Discover up to `max_shots` newest shots from captures/ (and examples/ if room remains)."""
     root = base_dir or Path.cwd()
-    paths: list[Path] = []
-    for sub in ("captures", "examples"):
-        candidate = root / sub
-        if candidate.is_dir():
-            paths.append(candidate)
-    return load_shots_from_paths(paths)
+    captures_dir = root / "captures"
+    examples_dir = root / "examples"
+
+    shots: list[dict[str, Any]] = []
+    if captures_dir.is_dir():
+        if compact:
+            shots = compact_captures(captures_dir, max_shots=max_shots)
+        else:
+            shots = _collect_newest_shots_from_dir(captures_dir, max_shots=max_shots)
+
+    if len(shots) < max_shots and examples_dir.is_dir():
+        remaining = max_shots - len(shots)
+        example_shots = load_shots_from_paths([examples_dir])
+        shots.extend(example_shots[:remaining])
+
+    return shots[:max_shots]
 
 
 def parse_uploaded_text(filename: str, content: str) -> list[dict[str, Any]]:
@@ -542,29 +755,41 @@ class CaptureWatcher:
                 continue
 
 
-def discover_known_devices(base_dir: Path | None = None) -> list[dict[str, Any]]:
-    """Inspect captures/*.jsonl start records to surface previously connected R10 devices."""
+def discover_known_devices(
+    base_dir: Path | None = None,
+    *,
+    cache_path: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Surface previously connected R10 devices from captures/*.jsonl and the local device cache."""
     root = (base_dir or Path.cwd()) / "captures"
-    if not root.is_dir():
-        return []
     seen: dict[str, dict[str, Any]] = {}
-    for file_path in sorted(root.glob("*.jsonl"), reverse=True):
-        try:
-            with file_path.open("r", encoding="utf-8") as fh:
-                first_line = fh.readline()
-            row = json.loads(first_line)
-        except (OSError, json.JSONDecodeError):
-            continue
-        if isinstance(row, dict) and row.get("kind") == "start" and row.get("address"):
-            addr = str(row["address"])
+    if root.is_dir():
+        for file_path in sorted(root.glob("*.jsonl"), reverse=True):
+            try:
+                with file_path.open("r", encoding="utf-8") as fh:
+                    first_line = fh.readline()
+                row = json.loads(first_line)
+            except (OSError, json.JSONDecodeError):
+                continue
+            if isinstance(row, dict) and row.get("kind") == "start" and row.get("address"):
+                addr = str(row["address"])
+                if addr not in seen:
+                    seen[addr] = {
+                        "address": addr,
+                        "name": str(row.get("name") or "Approach R10"),
+                        "rssi": None,
+                        "is_r10": True,
+                        "saved": True,
+                    }
+    # Merge cached devices (used by default when base_dir is None or cache_path is provided)
+    resolved_cache = (
+        cache_path if cache_path is not None else (KNOWN_DEVICES_PATH if base_dir is None else None)
+    )
+    if resolved_cache is not None:
+        for dev in _load_cached_devices(resolved_cache):
+            addr = str(dev["address"])
             if addr not in seen:
-                seen[addr] = {
-                    "address": addr,
-                    "name": str(row.get("name") or "Approach R10"),
-                    "rssi": None,
-                    "is_r10": True,
-                    "saved": True,
-                }
+                seen[addr] = dev
     return list(seen.values())
 
 
@@ -579,12 +804,14 @@ class LiveBleRunner:
         app: TracerApp,
         *,
         timeout: float = 8.0,
+        cleanup_output: bool = False,
     ):
         self.address = address
         self.output = output
         self.broker = broker
         self.app = app
         self.timeout = timeout
+        self.cleanup_output = cleanup_output
         self._loop: asyncio.AbstractEventLoop | None = None
         self._task: asyncio.Task | None = None
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -604,6 +831,14 @@ class LiveBleRunner:
                 pass
         if self._thread.is_alive():
             self._thread.join(timeout=3.0)
+        self._cleanup_temp_output()
+
+    def _cleanup_temp_output(self) -> None:
+        if self.cleanup_output:
+            try:
+                self.output.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def _run(self) -> None:
         self._loop = asyncio.new_event_loop()
@@ -634,6 +869,7 @@ class LiveBleRunner:
             self._loop.run_until_complete(self._task)
         finally:
             self._loop.close()
+            self._cleanup_temp_output()
 
 
 class BleController:
@@ -720,20 +956,40 @@ class BleController:
 
         self.disconnect(quiet=True)
 
-        out_path = output or default_path()
+        # Unless the user explicitly passed -o <file>, buffer raw BLE traffic in a temp file
+        # that is cleaned up on disconnect while TracerApp persists strictly the last 25 shots.
+        if output is not None:
+            out_path = output
+            cleanup_output = False
+            display_output = str(out_path)
+        else:
+            temp_name = f"r10-live-{default_path().name}"
+            out_path = Path(tempfile.gettempdir()) / temp_name
+            cleanup_output = True
+            display_output = f"last {MAX_RETAINED_SHOTS} shots"
+
         self.broker.set_status("connecting", f"Connecting to {target[:8]}...", mode="live")
-        runner = LiveBleRunner(target, out_path, self.broker, self.app, timeout=timeout)
+        runner = LiveBleRunner(
+            target,
+            out_path,
+            self.broker,
+            self.app,
+            timeout=timeout,
+            cleanup_output=cleanup_output,
+        )
         with self._lock:
             self._runner = runner
             self.active_address = target
-            self.active_output = str(out_path)
+            self.active_output = display_output
             if not any(d["address"] == target for d in self.known_devices):
                 self.known_devices.insert(
                     0,
                     {"address": target, "name": "Approach R10", "rssi": None, "is_r10": True},
                 )
+            devices_snapshot = list(self.known_devices)
+        _save_cached_devices(devices_snapshot)
         runner.start()
-        print(f"Live BLE session: {target} -> {out_path}")
+        print(f"Live BLE session: {target} ({display_output})")
         return self.state_dict()
 
     def disconnect(self, *, quiet: bool = False) -> dict[str, Any]:
@@ -759,19 +1015,33 @@ class TracerApp:
         broker: LiveBroker | None = None,
         ble_controller: BleController | None = None,
         game_manager: LadderManager | None = None,
+        *,
+        max_shots: int = MAX_RETAINED_SHOTS,
+        recent_shots_path: Path | None = None,
     ):
         self._lock = threading.Lock()
+        self.max_shots = max(1, int(max_shots))
+        self.recent_shots_path = recent_shots_path
         self.default_env = env or Environment()
         self.broker = broker or LiveBroker()
         self.ble = ble_controller or BleController(self.broker)
         self.ble.attach_app(self)
         self.game = game_manager or LadderManager()
-        self.initial_traced = [trace_record(rec, self.default_env) for rec in shots]
+        self.initial_traced = [
+            trace_record(rec, self.default_env) for rec in shots[: self.max_shots]
+        ]
+        self._shot_seq = len(self.initial_traced)
         self.preset_traced = [trace_record(rec, self.default_env) for rec in PRESET_SHOTS]
 
     def prepend_shot(self, traced: dict[str, Any]) -> None:
         with self._lock:
             self.initial_traced.insert(0, traced)
+            if len(self.initial_traced) > self.max_shots:
+                del self.initial_traced[self.max_shots :]
+            self._shot_seq += 1
+            snapshot = list(self.initial_traced)
+        if self.recent_shots_path is not None:
+            save_recent_shots(self.recent_shots_path, snapshot, max_shots=self.max_shots)
 
     def handle_get(self, path: str) -> tuple[int, str, bytes]:
         if path == "/api/shots":
@@ -807,9 +1077,14 @@ class TracerApp:
         if path == "/api/health":
             with self._lock:
                 count = len(self.initial_traced)
+                shot_seq = self._shot_seq
+                latest_id = self.initial_traced[0]["id"] if self.initial_traced else None
             payload = {
                 "ok": True,
                 "shot_count": count,
+                "shot_seq": shot_seq,
+                "latest_shot_id": latest_id,
+                "max_shots": self.max_shots,
                 "live": dict(self.broker.status),
                 "game_active": self.game.is_active,
                 "game_shots": self.game.shot_count,
@@ -1080,7 +1355,8 @@ def serve_tracer(
         cert_dir = Path.home() / ".cache" / "r10-lab" / "tls"
         ssl_cert, ssl_key = ar.ensure_self_signed_cert(cert_dir, lan_ip=lan_ip)
 
-    app = TracerApp(shots, broker=broker)
+    recent_path = Path("captures") / RECENT_SHOTS_FILENAME
+    app = TracerApp(shots, broker=broker, recent_shots_path=recent_path)
     stop_event = threading.Event()
     server = create_server(
         shots,
@@ -1106,7 +1382,10 @@ def serve_tracer(
     if live_address is not None:
         app.ble.connect(live_address, output=live_output, timeout=ble_timeout)
 
-    print(f"R10 Shot Tracer running at {url} ({len(shots)} local shot(s) loaded)")
+    print(
+        f"R10 Shot Tracer running at {url} "
+        f"({len(app.initial_traced)} recent shot(s) loaded, max {app.max_shots})"
+    )
     if actual_host in ("0.0.0.0", "") and lan_ip:
         print(f"Phone / LAN AR URL: {scheme}://{lan_ip}:{actual_port}")
         if scheme == "https":

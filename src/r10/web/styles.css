@@ -1151,18 +1151,275 @@ body {
   left: 50%;
   transform: translateX(-50%);
   z-index: 20;
-  display: grid;
-  grid-template-columns: auto auto auto;
-  align-items: center;
-  gap: 14px;
-  padding: 7px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 8px 16px;
   border-radius: 12px;
-  background: rgba(8, 13, 22, 0.86);
+  background: rgba(8, 13, 22, 0.9);
   backdrop-filter: blur(12px);
   border: 1px solid rgba(251, 191, 36, 0.55);
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45), 0 0 18px rgba(245, 158, 11, 0.14);
   pointer-events: none;
-  max-width: calc(100% - 24px);
+  min-width: 320px;
+  max-width: min(500px, calc(100% - 24px));
+}
+
+.game-hud-top {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 16px;
+}
+
+.game-hud-last {
+  border-top: 1px solid rgba(148, 163, 184, 0.22);
+  padding-top: 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hud-last-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.hud-last-dist {
+  display: flex;
+  flex-direction: column;
+}
+
+.hud-last-k {
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+
+.hud-last-v {
+  font-size: 16px;
+  font-weight: 800;
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-last-miss {
+  font-size: 14px;
+  font-weight: 800;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.game-hud-last.is-hit .hud-last-miss {
+  background: rgba(56, 229, 140, 0.2);
+  border: 1px solid rgba(56, 229, 140, 0.6);
+  color: var(--accent);
+}
+
+.game-hud-last.is-bullseye .hud-last-miss {
+  background: rgba(250, 204, 21, 0.22);
+  border: 1px solid rgba(250, 204, 21, 0.7);
+  color: #fde047;
+}
+
+.game-hud-last.is-miss .hud-last-miss {
+  background: rgba(248, 113, 113, 0.2);
+  border: 1px solid rgba(248, 113, 113, 0.6);
+  color: #fca5a5;
+}
+
+.hud-last-meta {
+  font-size: 11px;
+  color: #cbd5e1;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* Short <-> Target <-> Long Miss Meter */
+.miss-meter {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 7px;
+}
+
+.mm-end {
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  color: var(--muted);
+}
+
+.mm-track {
+  position: relative;
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.18);
+}
+
+.mm-zone {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 38%;
+  width: 24%;
+  border-radius: 999px;
+  background: rgba(56, 229, 140, 0.34);
+  border: 1px solid rgba(56, 229, 140, 0.65);
+}
+
+.mm-pin {
+  position: absolute;
+  left: 50%;
+  top: -2px;
+  bottom: -2px;
+  width: 2px;
+  transform: translateX(-50%);
+  background: #fde047;
+  border-radius: 1px;
+}
+
+.mm-marker {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: #fff;
+  border: 2.5px solid var(--accent);
+  box-shadow: 0 0 10px currentColor;
+  transition: left 0.25s ease-out;
+}
+
+.is-miss .mm-marker {
+  border-color: #f87171;
+  color: #f87171;
+}
+
+.is-hit .mm-marker {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.is-bullseye .mm-marker {
+  border-color: #fde047;
+  color: #fde047;
+}
+
+/* Prominent Persistent Last-Shot Card in Game Tab */
+.game-last-card {
+  background: var(--panel-alt);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 11px 12px;
+  margin-bottom: 10px;
+}
+
+.game-last-card.is-hit {
+  border-color: rgba(56, 229, 140, 0.55);
+  background: rgba(56, 229, 140, 0.08);
+}
+
+.game-last-card.is-bullseye {
+  border-color: rgba(250, 204, 21, 0.65);
+  background: rgba(250, 204, 21, 0.09);
+}
+
+.game-last-card.is-miss {
+  border-color: rgba(248, 113, 113, 0.55);
+  background: rgba(248, 113, 113, 0.08);
+}
+
+.gl-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 7px;
+}
+
+.gl-eyebrow {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+.gl-pts {
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #fde047;
+}
+
+.gl-hero {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 9px;
+}
+
+.gl-col {
+  display: flex;
+  flex-direction: column;
+}
+
+.gl-col-right {
+  align-items: flex-end;
+  text-align: right;
+}
+
+.gl-sub {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+
+.gl-actual {
+  font-size: 22px;
+  font-weight: 800;
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+}
+
+.gl-delta {
+  font-size: 18px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.game-last-card.is-hit .gl-delta {
+  color: var(--accent);
+}
+
+.game-last-card.is-bullseye .gl-delta {
+  color: #fde047;
+}
+
+.game-last-card.is-miss .gl-delta {
+  color: #fca5a5;
+}
+
+.gl-miss-meter {
+  margin-bottom: 8px;
+}
+
+.gl-footer {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: #cbd5e1;
+  font-variant-numeric: tabular-nums;
 }
 
 .game-hud-col {
@@ -1252,7 +1509,7 @@ body {
 /* Shot Result Toast */
 .game-toast {
   position: absolute;
-  top: 76px;
+  top: 138px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 25;
